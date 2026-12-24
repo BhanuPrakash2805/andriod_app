@@ -132,7 +132,20 @@ Without `allow_debug_build`, the workflow stops with an error when the secrets
 are missing. A debug-signed APK is never published as a normal (production)
 release.
 
-## 7. CI notes
+## 7. Test tags
+
+A tag that ends with `-test` (for example `v2.0.1-test`) skips the secret check and
+publishes a debug-signed pre-release automatically:
+
+```bash
+git tag v2.0.1-test
+git push origin v2.0.1-test
+```
+
+The pre-release is clearly named "DEBUG-SIGNED TEST BUILD". Normal tags such as
+`v2.0.1` still need the four signing secrets.
+
+## 8. CI notes
 
 - `settings.gradle.kts` lists Google's public Maven Central mirror first.
   GitHub Actions runners sometimes get `HTTP 429 Too Many Requests` from

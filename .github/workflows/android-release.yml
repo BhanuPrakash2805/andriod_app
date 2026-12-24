@@ -47,7 +47,7 @@ jobs:
           SP: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KA: ${{ secrets.SIGNING_KEY_ALIAS }}
           KP: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          ALLOW_DEBUG: ${{ github.event.inputs.allow_debug_build == 'true' }}
+          ALLOW_DEBUG: ${{ github.event.inputs.allow_debug_build == 'true' || endsWith(github.ref, '-test') }}
         run: |
           set -euo pipefail
           missing=""
@@ -57,7 +57,7 @@ jobs:
           [ -n "$KP" ] || missing="$missing SIGNING_KEY_PASSWORD"
           if [ -n "$missing" ]; then
             if [ "$ALLOW_DEBUG" = "true" ]; then
-              echo "::warning::Signing secrets missing ($missing). Publishing a debug-signed PRE-RELEASE because allow_debug_build=true."
+              echo "::warning::Signing secrets missing ($missing). Publishing a debug-signed PRE-RELEASE (allow_debug_build=true or a tag ending in -test)."
               echo "RELEASE_MODE=debug-test" >> "$GITHUB_ENV"
               exit 0
             fi

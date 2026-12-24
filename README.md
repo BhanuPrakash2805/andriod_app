@@ -8,6 +8,18 @@ Built on [SpaceJump](https://github.com/ManiraM-1/spacejump) (Apache-2.0) with s
 features from [Joyride](https://github.com/fundotinc/joyride) (MIT). See
 `THIRD_PARTY_NOTICES.md` and `docs/PHASE0_AUDIT.md`.
 
+## Download APK
+
+Click this link to download the APK directly (Chrome saves the file at once):
+
+**[Download Aura AI test APK](https://github.com/BhanuPrakash2805/andriod_app/releases/download/v2.0.1-test/aura-ai-v2.0.1-test-release-DEBUG-KEY-not-for-production.apk)**
+
+This is a **debug-signed test build**, not a production-signed release. The file name
+says so. To install, open the downloaded file and allow "Install unknown apps".
+
+All builds and checksums: [Releases](https://github.com/BhanuPrakash2805/andriod_app/releases) and
+[Actions](https://github.com/BhanuPrakash2805/andriod_app/actions).
+
 ## What it can do
 
 * **Voice control** in English, Telugu, or both mixed. Partial and final transcripts, barge-in
