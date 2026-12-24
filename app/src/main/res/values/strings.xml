@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Aura AI</string>
+    <string name="channel_name">Voice session</string>
+    <string name="notification_text">Listening. Say what to do on your phone.</string>
+    <string name="notification_text_ptt">Push-to-talk. Hold the talk button in the floating window.</string>
+    <string name="widget_name">Aura AI</string>
+    <string name="widget_description">Start or stop Aura AI</string>
+    <string name="widget_start">Aura</string>
+    <string name="widget_stop">Stop</string>
+    <string name="tile_active">On. Tap to stop</string>
+    <string name="tile_inactive">Tap to start</string>
+    <string name="accessibility_description">Aura AI reads the screen and taps, types and scrolls for you when you ask by voice. Screen text, and a screenshot only when screen capture is on and needed, go to the AI provider you chose in Settings (Local, OpenAI, Gemini or OpenRouter) only while a session runs. In Local mode nothing leaves the phone. Even when idle, Aura AI checks app identities locally and turns its own accessibility off for payment apps and other apps you exclude. Turn it back on yourself afterward.</string>
+</resources>

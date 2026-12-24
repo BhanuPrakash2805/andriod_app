@@ -1,0 +1,103 @@
+# Aura AI — Personal Voice-Controlled Android Assistant
+
+Talk to your Android phone. Aura AI understands the request, reads the screen, and taps,
+types, scrolls and speaks back. It works with **no account and no subscription**: choose a
+local mode, or use your own OpenAI, Gemini or optional OpenRouter API key.
+
+Built on [SpaceJump](https://github.com/ManiraM-1/spacejump) (Apache-2.0) with selected
+features from [Joyride](https://github.com/fundotinc/joyride) (MIT). See
+`THIRD_PARTY_NOTICES.md` and `docs/PHASE0_AUDIT.md`.
+
+## What it can do
+
+* **Voice control** in English, Telugu, or both mixed. Partial and final transcripts, barge-in
+  while Aura speaks, native echo cancellation on Android 13+, continuous listening or
+  push-to-talk.
+* **Instant commands without an AI call**: "Open YouTube", "YouTube lo songs search cheyyi",
+  "Go back", "Home", "Scroll down", "Stop", "Wait", "Continue", "Close everything".
+* **Multi-step tasks with an AI provider**: "WhatsApp open chesi Ravi ki message pampu",
+  "Settings lo dark mode on cheyyi", "Find the nearest petrol bunk on Maps".
+* **Screen understanding**: accessibility text first, a screenshot only when the text is too
+  thin to act, and only when screen capture is on.
+* **Safety**: a cancellable countdown before sending, calling, deleting, buying or paying;
+  PIN screens hand back to you; payment apps and apps you choose switch Aura's accessibility
+  off automatically.
+* **Floating assistant window**: status pill that expands into a panel with live transcript,
+  the latest answer, provider / microphone / screen-capture status, Pause, Copy, Stop and
+  (in push-to-talk mode) a Hold-to-talk button. Drag to move, set width and opacity, dark or
+  light theme.
+* **Quick Settings tile** and **home-screen widget** to start and stop a session.
+* **Foreground notification** with Pause / Resume and Stop while a session runs.
+
+## AI modes
+
+| Mode | Key | What it does |
+|---|---|---|
+| Local | None | Android speech recognition and text to speech, instant commands, app launch and search, navigation, scrolling, split screen, time, battery, storage, device details, a summary of the screen text. **Not a language model**: open questions and multi-step tasks need a provider. A user-run local OpenAI-compatible server (for example llama.cpp on `http://127.0.0.1:8080/v1`) can be set in Settings. |
+| OpenAI | Your OpenAI API key | Chat Completions streaming, image input, structured actions, usage counts, cancellation, timeouts, backup model. Default model `gpt-6.2-sol`. |
+| Gemini | Your Google AI Studio API key | `streamGenerateContent`, inline image input, structured actions, usage counts, cancellation, timeouts, backup model. Default model `gemini-4-hydrogen`. |
+| OpenRouter (optional) | Your OpenRouter key | Same OpenAI-compatible path. Not required. |
+
+Default model IDs were checked in the official docs in December 2026. Any current model ID
+can be typed in Settings, and **Test connection** checks the key, endpoint and model.
+
+## Install
+
+1. Copy `app/build/outputs/apk/debug/app-debug.apk` (or the release APK) to the phone and
+   open it. Allow "Install unknown apps" for the file manager when asked.
+2. Open **Aura AI**, tap **Settings** and finish the SETUP rows:
+   * **Accessibility**: turn Aura AI on (on Android 13+ you may first need Settings → Apps →
+     Aura AI → ⋮ → Allow restricted settings).
+   * **Microphone**: allow.
+   * **AI provider**: Local works at once. For OpenAI or Gemini, paste your key. Keys are
+     encrypted with the Android Keystore and never logged.
+3. Tap **Talk**. Aura listens; leave the app and speak. The floating pill shows what it hears
+   and does; tap the pill to expand, drag to move, Stop to end.
+4. Long-press **Talk** to start a push-to-talk session instead.
+
+Details: `docs/BUILD.md`, `docs/PERMISSIONS.md`, `docs/PROVIDERS.md`, `docs/LOCAL_MODE.md`,
+`docs/TROUBLESHOOTING.md`.
+
+## Build from source
+
+Needs JDK 17 and Android SDK 35 (`ANDROID_HOME` set):
+
+```sh
+./gradlew testDebugUnitTest assembleDebug assembleRelease
+```
+
+The release APK uses the debug signing key unless `SIGNING_KEYSTORE_PATH`,
+`SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS` and `SIGNING_KEY_PASSWORD` are set.
+
+## Tests
+
+* All **17 original SpaceJump test classes** (Telugu, mixed language, hearing, quick commands,
+  agent loop, echo, interrupt, guards, payment policy, split state, session activity, …).
+* New tests: OpenAI-compatible and Gemini providers against a local MockWebServer (streaming,
+  images, invalid key, timeout, server retry, model list, connection test, cancellation),
+  local mode intents, safety and agent options (screenshot switch, action limit, pause,
+  device info), action codec allowlist, AES-GCM key sealing.
+* No test needs paid credits or the internet.
+
+## Limitations (honest list)
+
+* Local mode has no built-in language model. It answers local intents and says so for the rest.
+* Offline speech recognition needs the phone's offline speech pack for the language.
+* Screens protected by `FLAG_SECURE` (banking, some video) cannot be read; Aura hands back to you.
+* MediaProjection is not used: screenshots come from Android's accessibility screenshot API.
+* Android does not allow an app to re-enable its own accessibility service; after an excluded
+  app switches it off, turn it on again yourself.
+
+## Privacy
+
+* In Local mode nothing leaves the phone.
+* With OpenAI or Gemini, screen text (and a screenshot when needed and enabled) goes to that
+  provider while a session runs. Excluded apps stop the session before any capture.
+* API keys: Android Keystore AES-GCM. Clear text traffic is blocked except to localhost for a
+  local LLM server.
+* Screenshots are held in memory for one request and never saved. Command history stays on
+  the phone and can be cleared in Settings.
+
+## License
+
+Apache-2.0. Parts from Joyride are MIT. See `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`.
