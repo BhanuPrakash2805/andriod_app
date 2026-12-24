@@ -12,10 +12,11 @@ features from [Joyride](https://github.com/fundotinc/joyride) (MIT). See
 
 Click this link to download the APK directly (Chrome saves the file at once):
 
-**[Download Aura AI test APK](https://github.com/BhanuPrakash2805/andriod_app/releases/download/v2.0.1-test/aura-ai-v2.0.1-test-release-DEBUG-KEY-not-for-production.apk)**
+**[Download Aura AI v2.0.1 APK (signed)](https://github.com/BhanuPrakash2805/andriod_app/releases/download/v2.0.1/aura-ai-v2.0.1-release-signed.apk)**
 
-This is a **debug-signed test build**, not a production-signed release. The file name
-says so. To install, open the downloaded file and allow "Install unknown apps".
+This release APK is signed with the project release key (`CN=Aura AI`). To install, open
+the downloaded file and allow "Install unknown apps". Builds without signing secrets are
+named `...-DEBUG-KEY-not-for-production.apk` and are for testing only.
 
 All builds and checksums: [Releases](https://github.com/BhanuPrakash2805/andriod_app/releases) and
 [Actions](https://github.com/BhanuPrakash2805/andriod_app/actions).
