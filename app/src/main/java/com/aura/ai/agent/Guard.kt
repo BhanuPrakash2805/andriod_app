@@ -84,7 +84,9 @@ object Guard {
             is Move.Tap -> listOfNotNull(screen.element(move.id))
             is Move.TapAt -> screen.elements.filter { it.contains(screen.px(move.gx), screen.py(move.gy)) }
             is Move.LongPress -> screen.elements.filter { it.contains(screen.px(move.gx), screen.py(move.gy)) }
-            is Move.Type -> if (move.submit) screen.elements else screen.elements.filter { it.editable }
+            // Typing only pays or sends when the field or a button is about money. Checking every
+            // word on the screen stopped a WhatsApp message just because a chat message said "pay".
+            is Move.Type -> screen.elements.filter { it.editable || (move.submit && it.role == "button") }
             else -> emptyList()
         }
         return candidates.any { e ->

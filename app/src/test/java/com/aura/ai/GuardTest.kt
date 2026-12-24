@@ -4,6 +4,7 @@ import com.aura.ai.agent.Guard
 import com.aura.ai.model.Element
 import com.aura.ai.model.Move
 import com.aura.ai.model.Screen
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -30,6 +31,12 @@ class GuardTest {
         val s = screen("com.whatsapp", el(1, "Message", role = "field", editable = true))
         assertNotNull(Guard.check(Move.Type("hi", submit = true), s))
         assertNull(Guard.check(Move.Type("hi", submit = false), s))
+    }
+
+    @Test fun typingOnAChatScreenIsNotAPaymentEvenWhenAChatMentionsPay() {
+        val message = Element(2, "text", "Pay Jashwan 500", "", 0, 200, 1000, 280, editable = false, toggle = false)
+        val s = screen("com.whatsapp", el(1, "Message", role = "field", editable = true), message)
+        assertFalse(Guard.paymentAction(Move.Type("hi", submit = true), s))
     }
 
     @Test fun modelMarkedSensitiveAlwaysCountsDown() {

@@ -13,7 +13,7 @@ Reply only with JSON objects, one per line. No prose, no code fences. Every obje
 {"do":"longpress","x":512,"y":880}          press and hold a spot on screen
 {"do":"settings","pane":"wifi"}              open a phone settings page: wifi, bluetooth, display, sound, battery, storage, location, apps, default
 {"do":"info","kind":"battery"}              read a device fact and say it: battery, storage, device
-{"do":"type","text":"hello","submit":true}  type into the focused field; submit presses the keyboard's action key
+{"do":"type","text":"hello","submit":true}  type into the focused field; submit sends it (the app's Send button, or the keyboard's action key)
 {"do":"scroll","dir":"down"}                reveal more content: up, down, left or right
 {"do":"launch","app":"YouTube"}             open an installed app by name
 {"do":"search","app":"YouTube","text":"cats"} open an app straight on its search results (YouTube, Play Store, Maps, Chrome, Spotify)

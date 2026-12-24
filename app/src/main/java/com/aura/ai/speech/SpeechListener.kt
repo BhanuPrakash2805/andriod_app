@@ -50,8 +50,17 @@ class SpeechListener(
         pttDown = true
         handler.removeCallbacks(endSentence)
         restartTask?.let { handler.removeCallbacks(it) }
+        restartTask = null
         if (recognizer == null) create()
         listen()
+    }
+
+    /** Makes sure the microphone is listening again, for example after Aura finished speaking. */
+    fun ensureListening() {
+        if (!running || pushToTalk) return
+        if (listening) return
+        if (restartTask != null) return
+        restart(RESTART_MS, recreate = false)
     }
 
     /** Push-to-talk: the user let go. Ends the sentence and takes what was said. */
@@ -100,6 +109,8 @@ class SpeechListener(
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var running = false
+    /** True between startListening and a result or an error. */
+    private var listening = false
     private var generation = 0L
     private var restartTask: Runnable? = null
     private var unreadRounds = 0
@@ -260,6 +271,7 @@ class SpeechListener(
 
     fun stop() {
         running = false
+        listening = false
         generation++
         nativeInput?.close()
         nativeInput = null
@@ -301,7 +313,9 @@ class SpeechListener(
         prepareInput(intent)
         try {
             recognizer?.startListening(intent)
+            listening = true
         } catch (e: Exception) {
+            listening = false
             if (nativeInput != null) fallbackToMic("recognizer rejected audio input")
             else restart(600, recreate = true)
         }
@@ -309,6 +323,7 @@ class SpeechListener(
 
     private fun restart(delayMs: Long, recreate: Boolean) {
         if (!running) return
+        listening = false
         finishInput()
         handler.removeCallbacks(endSentence)
         restartTask?.let { handler.removeCallbacks(it) }
@@ -318,6 +333,7 @@ class SpeechListener(
             return
         }
         val task = Runnable {
+            restartTask = null
             if (!running) return@Runnable
             if (recreate) create()
             listen()
@@ -365,6 +381,7 @@ class SpeechListener(
 
         override fun onResults(results: Bundle?) {
             if (!current() || unreadInput()) return
+            listening = false
             finishInput()
             handler.removeCallbacks(endSentence)
             lastPartial = ""
@@ -385,6 +402,7 @@ class SpeechListener(
 
         override fun onError(error: Int) {
             if (!current()) return
+            listening = false
             if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                 unreadInput()) return
             if (nativeInput != null && (error == SpeechRecognizer.ERROR_AUDIO ||

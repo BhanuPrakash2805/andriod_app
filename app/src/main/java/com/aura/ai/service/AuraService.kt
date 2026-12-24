@@ -215,9 +215,19 @@ class AuraService : AccessibilityService() {
         statusOverlay.updateMeta(providerName, continuous, false)
         statusOverlay.show()
 
+        // Session clock: speech, each task step and each finished reply count as activity, so a
+        // finished task never looks like five quiet minutes.
+        val activity = SessionActivity(SystemClock.elapsedRealtime())
         val voice = Speaker(
             this, settings.language, settings.speechRate,
-            onSpeaking = { text -> speech?.speaking = text },
+            onSpeaking = { text ->
+                speech?.speaking = text
+                if (text == null) {
+                    // The reply finished: keep the session awake and make sure the mic listens again.
+                    activity.touch(SystemClock.elapsedRealtime())
+                    speech?.ensureListening()
+                }
+            },
             onVoices = { telugu ->
                 pilot?.speaksTelugu = telugu
                 if (!telugu) SessionBus.add("This phone has no Telugu voice, so replies are in English")
@@ -255,6 +265,10 @@ class AuraService : AccessibilityService() {
                     }
                 }
                 if (what == "Refused" || what == "Problem") SessionBus.add("$what: $detail")
+                activity.touch(SystemClock.elapsedRealtime())
+                if (what == "Done" || what == "Answered" || what == "Your turn" || what == "Problem") {
+                    speech?.ensureListening()
+                }
             },
             speak = { text -> voice.say(text) },
             allowImages = { settings.screenCapture },
@@ -263,7 +277,6 @@ class AuraService : AccessibilityService() {
         )
         pilot = agent
 
-        val activity = SessionActivity(SystemClock.elapsedRealtime())
         val history = CommandHistory(this)
         fun heardSpeech() {
             activity.speech(SystemClock.elapsedRealtime())

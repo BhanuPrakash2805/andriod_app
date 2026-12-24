@@ -80,6 +80,16 @@ class TeluguTest {
         assertEquals(FastPath.Ask.Search("YouTube", "Telugu songs"), FastPath.parse("YouTube lo Telugu songs search cheyyi"))
     }
 
+    @Test fun longerRequestsNameTheAppToOpenFirst() {
+        assertEquals("WhatsApp", FastPath.leadingOpen("open WhatsApp and send hi to Jashwan")?.let(::found))
+        assertEquals("WhatsApp", FastPath.leadingOpen("open whatsapp and send hi")?.let(::found))
+        assertEquals("YouTube", FastPath.leadingOpen("open youtube and search for cats")?.let(::found))
+        assertEquals("WhatsApp", FastPath.leadingOpen("వాట్సాప్ ఓపెన్ చేసి రవికి మెసేజ్ పంపు")?.let(::found))
+        assertNull(FastPath.leadingOpen("open the settings and turn on wifi")?.let(::found))
+        assertNull(FastPath.leadingOpen("send hi to Jashwan"))
+        assertNull(FastPath.leadingOpen("open WhatsApp"))
+    }
+
     @Test fun longerTeluguAsksGoToTheModel() {
         assertNull(FastPath.parse("వాట్సాప్ ఓపెన్ చేసి రవికి మెసేజ్ పంపు"))
         assertNull(FastPath.parse("ఇది ఓపెన్ చెయ్యి"))

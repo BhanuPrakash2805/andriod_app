@@ -1,5 +1,6 @@
 package com.aura.ai
 
+import com.aura.ai.agent.AppMatch
 import com.aura.ai.agent.Guard
 import com.aura.ai.agent.Pilot
 import com.aura.ai.data.SecretCipher
@@ -60,10 +61,11 @@ class SafetyAndAgentTest {
     // ---- agent options ----
 
     /** A fake phone. [named] = 1 means a thin screen, which normally asks for a screenshot. */
-    private class RecordingPhone(private val named: Int = 15) : PhoneControl {
+    private class RecordingPhone(private val named: Int = 15, private val apps: List<AppMatch.App> = emptyList()) : PhoneControl {
         val moves = mutableListOf<Move>()
         var shots = 0
         var lastInfo: String? = null
+        override suspend fun installedApps(): List<AppMatch.App> = apps
         private var shotsCounter = 0L
         override suspend fun capture(includeImage: Boolean): Screen {
             val els = (1..named).map { Element(it, "button", if (it == 1) "OK" else "Item $it", "", 0, it * 90, 1000, it * 90 + 80, false, false) }
@@ -131,6 +133,17 @@ class SafetyAndAgentTest {
             waitUntil { logs.any { it.startsWith("Done") } }
             assertEquals(1, phone.shots)
             assertNotNull(planner.requests[0].screen.jpeg)
+        }
+    }
+
+    @Test fun openingAnAppAtTheStartNeedsNoModelRound() {
+        val phone = RecordingPhone(named = 15, apps = listOf(AppMatch.App("WhatsApp", "com.whatsapp")))
+        val planner = Scripted { listOf(Move.Finish("done")) }
+        runAgent(phone, planner) { pilot, logs ->
+            pilot.onHeard("open whatsapp and send hi to jashwan", final = true)
+            waitUntil { logs.any { it.startsWith("Done") } }
+            assertEquals(Move.Launch("WhatsApp"), phone.moves.first())
+            assertTrue(planner.requests.first().history.any { it.first is Move.Launch })
         }
     }
 

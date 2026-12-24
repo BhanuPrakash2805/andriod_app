@@ -11,6 +11,11 @@ internal class SessionActivity(start: Long) {
         keepUntil = now + 60_000L
     }
 
+    /** A step the assistant took, or a reply it finished saying: the idle clock starts again here. */
+    fun touch(now: Long) {
+        lastActivity = now
+    }
+
     fun speechEnded(now: Long) {
         // Allow a short pause between sentences. Empty recognition cycles must not extend the hold.
         keepUntil = minOf(keepUntil, now + 5_000L)

@@ -335,10 +335,89 @@ class AccessibilityPhone(
             throw PhoneException("This field won't take text")
         }
         delay(100)
-        if (submit) checkNode(field)
-        if (submit && !field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
-            throw PhoneException("Typed, but this keyboard has no action key to press")
+        if (!submit) return
+
+        // Chat apps (WhatsApp, Telegram, SMS) send with their own Send button; the keyboard
+        // action key only adds a new line there. Search boxes have no Send button: there the key submits.
+        checkNode(field)
+        val send = findSendButton()
+        if (send != null) {
+            if (clickNode(send)) {
+                delay(180)
+                if (settleField(field, text)) return
+            }
+            // The button didn't send: try the keyboard action as a second chance.
+            checkNode(field)
+            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            delay(250)
+            if (settleField(field, text)) return
+            throw PhoneException("Typed, but it didn't send. Tap Send yourself, or tell me another way")
         }
+        val before = try {
+            capture(includeImage = false).contentPrint
+        } catch (e: PhoneException) {
+            screen.contentPrint
+        }
+        checkNode(field)
+        field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        delay(150)
+        if (settleField(field, text)) return
+        // Search boxes keep the words after the search: the screen must change instead.
+        if (awaitPrintChange(before, 1100)) return
+        throw PhoneException("Typed, but this app didn't respond to the keyboard action")
+    }
+
+    /** True when the typed words left the field (they were sent) or the field is gone. */
+    private fun settleField(field: AccessibilityNodeInfo, text: String): Boolean {
+        if (!field.refresh()) return true
+        val now = field.text?.toString().orEmpty().trim()
+        return now != text.trim()
+    }
+
+    private val sendLabels = setOf("send", "send message", "send msg", "send sms", "send email", "send now")
+
+    private fun looksLikeSend(n: AccessibilityNodeInfo): Boolean {
+        if (n.isEditable) return false
+        fun norm(s: CharSequence?) = s?.toString().orEmpty().trim().lowercase().replace(Regex("\\s+"), " ")
+        if (norm(n.contentDescription) in sendLabels || norm(n.text) in sendLabels) return true
+        val id = n.viewIdResourceName?.substringAfter(":id/")?.lowercase().orEmpty()
+        return id == "send" || id == "sendbutton" || id == "send_btn" || id == "send_btn_view" || id == "sendbtn"
+    }
+
+    /** The app's own Send button in front (WhatsApp and other chat apps), when there is one. */
+    private fun findSendButton(): AccessibilityNodeInfo? {
+        val root = service.rootInActiveWindow ?: return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 500) {
+            val n = queue.removeFirst()
+            if (n.isVisibleToUser && n.isEnabled && looksLikeSend(n)) {
+                var t: AccessibilityNodeInfo? = n
+                var up = 0
+                while (t != null && up < 4 && !t.isClickable) {
+                    t = t.parent
+                    up++
+                }
+                if (t != null) return n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return null
+    }
+
+    private suspend fun awaitPrintChange(before: Int, ms: Long): Boolean {
+        val until = SystemClock.elapsedRealtime() + ms
+        while (SystemClock.elapsedRealtime() < until) {
+            delay(120)
+            val now = try {
+                capture(includeImage = false).contentPrint
+            } catch (e: PhoneException) {
+                return false
+            }
+            if (now != before) return true
+        }
+        return false
     }
 
     private suspend fun focusOnlyField(screen: Screen): AccessibilityNodeInfo? {
@@ -410,7 +489,7 @@ class AccessibilityPhone(
         } catch (e: Exception) {
             throw PhoneException("This app didn't open its search: open it and use its search box")
         }
-        if (waitFor(4000) { SplitState.shows(windowsNow(), pkg) }) delay(600)
+        if (waitFor(4000) { SplitState.shows(windowsNow(), pkg) }) delay(350)
     }
 
     override suspend fun closeFrontApp(selfPkg: String) {
@@ -490,7 +569,7 @@ class AccessibilityPhone(
         val pkg = resolve(name)
         checkPackage(pkg)
         startApp(pkg, name, beside)
-        if (waitFor(4000) { SplitState.shows(windowsNow(), pkg) }) delay(200)
+        if (waitFor(4000) { SplitState.shows(windowsNow(), pkg) }) delay(120)
     }
 
     private fun frontPackage(): String = service.rootInActiveWindow?.packageName?.toString().orEmpty()
@@ -598,13 +677,13 @@ class AccessibilityPhone(
     }
 
     companion object {
-        const val IMAGE_WIDTH = 720
-        const val JPEG_QUALITY = 62
+        const val IMAGE_WIDTH = 512
+        const val JPEG_QUALITY = 55
         const val SHOT_GAP_MS = 350L
         /** The screen counts as settled after this long with no accessibility events... */
-        const val QUIET_GAP_MS = 200L
+        const val QUIET_GAP_MS = 120L
         /** ...or after this long at most, because video and animations never stop sending events. */
-        const val QUIET_MAX_MS = 700L
+        const val QUIET_MAX_MS = 450L
         const val ROOT_TRIES = 15
         const val ROOT_RETRY_MS = 100L
     }

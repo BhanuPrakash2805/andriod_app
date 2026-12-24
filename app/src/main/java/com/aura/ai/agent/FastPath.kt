@@ -23,6 +23,57 @@ object FastPath {
 
     fun parse(text: String): Ask? = english(text) ?: telugu(text)
 
+    /** Words that join the first part of a request to the rest: "open WhatsApp and send hi". */
+    private val joiners = setOf("and", "then", "to", "in", "on", "for", "with", "message", "msg", "text", "call")
+
+    /**
+     * The app named at the start of a longer request: "open WhatsApp and send hi to Ravi" gives
+     * "WhatsApp". Null when the sentence doesn't start with an open command, names no app, or
+     * is only "open X" (that already runs on the quick path).
+     */
+    fun leadingOpen(text: String): String? = englishOpen(text) ?: teluguOpen(text)
+
+    private fun englishOpen(text: String): String? {
+        val all = text.split(splitter).filter { it.isNotEmpty() }
+        val skip = all.indexOfFirst { val w = it.lowercase(); !(w in fillers || w == "i" || w == "want" || w == "to") }
+        if (skip < 0) return null
+        val original = all.drop(skip)
+        val words = original.map { if (Telugu.has(it)) asEnglish(Telugu.loose(it)) else it.lowercase() }
+        if (words.firstOrNull() !in openers) return null
+        val rest = words.drop(1)
+        if (rest.isEmpty()) return null
+        val end = rest.indexOfFirst { it in joiners }
+        if (end <= 0 || end > 4) return null
+        val name = original.subList(1, 1 + end).filter { it.lowercase() !in fillers }
+        if (name.isEmpty() || name.all { it.lowercase() in notAnApp }) return null
+        return name.joinToString(" ")
+    }
+
+    private fun teluguOpen(text: String): String? {
+        val original = text.split(splitter).filter { it.isNotEmpty() && Telugu.loose(it).isNotEmpty() }
+        val loose = original.map { Telugu.loose(it) }
+        fun good(words: List<String>): Boolean =
+            words.isNotEmpty() && words.size <= 4 &&
+                words.any { Telugu.loose(it).let { w -> w !in notAnApp && w !in teluguNotAnApp && w !in teluguFillers } }
+        // "వాట్సాప్ ఓపెన్ చేసి రవికి మెసేజ్ పంపు": the app comes before the open verb.
+        for (i in 0 until loose.size) {
+            if (loose[i] != "open" && loose[i] !in openWords) continue
+            val next = loose.getOrNull(i + 1) ?: continue
+            if (next !in doVerbs && next != "chesi") continue
+            val app = original.subList(0, i).filter { Telugu.loose(it) !in teluguFillers }
+            if (good(app)) return app.joinToString(" ")
+        }
+        // "open వాట్సాప్ చేసి …": the app comes after the open verb, before "chesi" or another verb.
+        if (loose.firstOrNull() == "open" || loose.firstOrNull() in openWords) {
+            val end = (1 until loose.size).firstOrNull { loose[it] in doVerbs || loose[it] == "chesi" || loose[it] in teluguMore }
+            if (end != null && end > 1) {
+                val app = original.subList(1, end).filter { Telugu.loose(it) !in teluguFillers }
+                if (good(app)) return app.joinToString(" ")
+            }
+        }
+        return null
+    }
+
     /** Telugu puts the verb last: "YouTube open cheyyi", "YouTube lo paatalu search cheyyi". */
     private val doVerbs = setOf("cheyi", "chey", "cheyandi", "cheyu", "cheyara", "chesey", "cheseyi", "chesi", "cheyali", "kotu")
     private val openWords = setOf("open", "opan", "opn")

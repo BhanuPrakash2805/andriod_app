@@ -53,14 +53,14 @@ class Pilot(
         const val MAX_MOVES = 30
         const val COUNTDOWN_SECONDS = 3
         const val AMEND_WINDOW_MS = 6000L
-        const val RESULT_HOLD_MS = 1500L
+        const val RESULT_HOLD_MS = 900L
         const val MIN_WORDS_TO_START = 3
         /** How long to wait for the rest of a sentence that stopped on a word like "the" or "open". */
         const val LINGER_MS = 2000L
         /** The model's pauses are capped: the app already waits for the screen to settle. */
         const val FIRST_PAUSE_MS = 250L
         const val MAX_PAUSE_MS = 600L
-        const val ANSWER_HOLD_MS = 3000L
+        const val ANSWER_HOLD_MS = 2000L
         /** After the voice starts, how long to wait for words before deciding it was only noise. */
         const val VOICE_GRACE_MS = 2500L
         /** The longest the work stays frozen on half-heard words without a full sentence. */
@@ -81,9 +81,9 @@ class Pilot(
         /** Rounds in a row on a screen that shows the assistant almost nothing before handing back. */
         const val MAX_HIDDEN_ROUNDS = 2
         /** After typing with submit, how long to wait for the results before looking again. */
-        const val SUBMIT_WAIT_MS = 2000L
+        const val SUBMIT_WAIT_MS = 1200L
         /** With fewer named elements than this, the model gets a screenshot too. */
-        const val IMAGE_MIN_NAMED = 12
+        const val IMAGE_MIN_NAMED = 6
         const val MAX_APPS_SHOWN = 8
         const val NOTHING_CHANGED = "but nothing changed on screen"
 
@@ -703,6 +703,9 @@ class Pilot(
             m.fast = null
             if (quickPath(m, ask, budget)) return
         }
+        // "Open WhatsApp and send hi…": open the named app at once, so the model's first look is
+        // at the app and not at the launcher. This saves one full model round trip.
+        if (m.final && m.history.isEmpty() && !m.askOnly) prelaunch(m, budget)
         var rounds = 0
         var earlyRounds = 0
         var stuck = 0
@@ -741,7 +744,8 @@ class Pilot(
             if (before != null && before.size >= MAX_VISITS - 1) {
                 throw Halt("Gave up", "I kept coming back to the same screen")
             }
-            if (wantsImage(screen, m)) screen = screen.withImage(phone.screenshot())
+            // No screenshot while the user is still talking: only opening the app can happen then.
+            if (!speaking && wantsImage(screen, m)) screen = screen.withImage(phone.screenshot())
             val read = now()
             Guard.handBack(screen)?.let { throw HandBack(it) }
             val askedWith = m.hearing
@@ -768,6 +772,29 @@ class Pilot(
                 }
             }
         }
+    }
+
+    /** Opens the app named at the start of a longer request, before the model is asked. */
+    private suspend fun prelaunch(m: Mission, budget: Budget) {
+        val name = FastPath.leadingOpen(m.hearing) ?: return
+        val apps = try {
+            appList ?: phone.installedApps().also { appList = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        val found = AppMatch.find(name, apps) as? AppMatch.Result.Found ?: return
+        val label = found.app.label
+        val move = Move.Launch(label)
+        val screen = try {
+            phone.capture(includeImage = false)
+        } catch (e: PhoneException) {
+            return
+        }
+        log("Quick: ${MoveCodec.encode(move)}")
+        show(AgentStatus(Phase.ACTING, move.label, m.hearing))
+        carryOut(move, m, screen, budget)
     }
 
     /** "Open X" or "search for Y on X" without the model. False when it didn't work, so the model takes over. */
@@ -863,6 +890,11 @@ class Pilot(
             apps = appsFor(m), earlier = m.before, askOnly = m.askOnly,
             plan = m.plan, beenHere = beenHere, allApps = allAppsIfAsked(m), alsoHeard = m.alsoHeard, englishOnly = !speaksTelugu,
         )
+        // While the user is still talking, only opening the app can run. When that is already
+        // done, wait for the rest of the sentence instead of paying for an empty model round.
+        if (speaking && m.history.isNotEmpty() && m.history.all { it.first is Move.Launch }) {
+            return RoundEnd.WAIT_FOR_SPEECH
+        }
         var end = RoundEnd.LOOK_AGAIN
         var touched = false
         var lastAct: Move? = null
