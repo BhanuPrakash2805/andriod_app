@@ -112,3 +112,30 @@ export SIGNING_KEY_PASSWORD="<your password>"
 ```
 
 The local release APK stays at `app/build/outputs/apk/release/app-release.apk`.
+
+## 6. Debug-signed pre-release (when signing secrets are missing)
+
+If you do not want to add the signing secrets yet, you can still publish a test
+build to GitHub Releases:
+
+1. Create and push a tag: `git tag v2.0.0-debug-preview && git push origin v2.0.0-debug-preview`
+2. Open **Actions > Android Release > Run workflow**.
+3. Enter the tag name in `tag`.
+4. Set `allow_debug_build` to `true`.
+
+The run then publishes a **pre-release** with:
+- title "Aura AI <tag> (DEBUG-SIGNED TEST BUILD)"
+- file `aura-ai-<tag>-release-DEBUG-KEY-not-for-production.apk`
+- file `aura-ai-<tag>-debug.apk`
+
+Without `allow_debug_build`, the workflow stops with an error when the secrets
+are missing. A debug-signed APK is never published as a normal (production)
+release.
+
+## 7. CI notes
+
+- `settings.gradle.kts` lists Google's public Maven Central mirror first.
+  GitHub Actions runners sometimes get `HTTP 429 Too Many Requests` from
+  `repo.maven.apache.org`. Maven Central stays as a fallback.
+- Never put passwords, keys or tokens in workflow files or logs. The workflows
+  read them only from repository secrets and never echo them.
