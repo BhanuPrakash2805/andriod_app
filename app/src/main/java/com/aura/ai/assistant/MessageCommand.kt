@@ -14,25 +14,69 @@ object MessageCommandParser {
 
     // The message text is kept exactly as dictated (case and punctuation preserved).
     private val patterns = listOf(
-        Regex("(?i)^$lead(?:message|text|msg|send)\\s+(.+?)\\s+on\\s+$whatsapp\\s+(?:message|msg)?\\s*$say\\s*(.+)$"),
+        // "open WhatsApp and send a message to Jeswanth saying hi"
+        Regex("(?i)^$lead(?:open|launch|go\\s+to)\\s+$whatsapp(?:\\s+(?:and|then|to)|,)?\\s+(?:send|text|message|msg)\\s+(?:a\\s+|an\\s+)?(?:$whatsapp\\s+)?(?:message|msg)?\\s*(?:to\\s+)?(.+?)\\s+$say\\s*(.+)$"),
+        // "open WhatsApp and send hi to Jeswanth" / "open WhatsApp and say hi to Jeswanth"
+        Regex("(?i)^$lead(?:open|launch|go\\s+to)\\s+$whatsapp(?:\\s+(?:and|then)|,)?\\s+(?:send|say|type|write)\\s+(?:a\\s+message\\s+|message\\s+|msg\\s+)?(.+?)\\s+to\\s+(.+)$", RegexOption.IGNORE_CASE),
+        // "open WhatsApp and message Jeswanth hi" (wait — handled below carefully via group swap!)
+        // "message Jeswanth on WhatsApp saying hi"
+        Regex("(?i)^$lead(?:message|text|msg|send)\\s+(.+?)\\s+(?:on|in)\\s+$whatsapp\\s+(?:message|msg)?\\s*$say\\s*(.+)$"),
+        // "send Jeswanth a WhatsApp message saying hi"
         Regex("(?i)^$lead(?:send|text|message)\\s+(.+?)\\s+(?:a\\s+|an\\s+)?$whatsapp\\s+(?:message|msg)?\\s*$say\\s*(.+)$"),
+        // "send a WhatsApp message to Jeswanth saying hi"
         Regex("(?i)^$lead(?:send|text|message)\\s+(?:a\\s+|an\\s+)?$whatsapp\\s+(?:message|msg)?\\s+to\\s+(.+?)\\s+$say\\s*(.+)$"),
+        // "send hi to Jeswanth on WhatsApp" / "send a message hi to Jeswanth in WhatsApp"
+        Regex("(?i)^$lead(?:send|say)\\s+(?:a\\s+message\\s+|message\\s+|msg\\s+)?(.+?)\\s+to\\s+(.+?)\\s+(?:on|in)\\s+$whatsapp$"),
+        // "WhatsApp Jeswanth saying hi"
         Regex("(?i)^$lead$whatsapp\\s+(.+?)\\s+$say\\s*(.+)$"),
     )
 
+    // Patterns where group 1 is message body and group 2 is contact name.
+    private val bodyFirstPatternIndices = setOf(1, 5)
+
+    // "open WhatsApp and send a message to Jeswanth" without body must NOT match.
+    private val noBodySend = Regex("(?i)^$lead(?:open|launch|go\\s+to)\\s+$whatsapp(?:\\s+(?:and|then)|,)?\\s+(?:send|text|message|msg)(?:\\s+(?:a\\s+|an\\s+)?(?:message|msg))?\\s*(?:to\\s+)?(.+)$")
+
+    /** True when a partial utterance looks like the start of a WhatsApp send command (avoids Pilot racing onPartial). */
+    fun looksLikeWhatsAppSend(raw: String): Boolean {
+        val t = raw.trim().lowercase(Locale.US)
+        if (!t.contains("whatsapp") && !t.contains("whats app")) return false
+        return t.contains("send ") || t.contains("message ") || t.contains("msg ") ||
+            t.contains("text ") || t.contains("say ") || t.contains("type ")
+    }
+
     fun parse(raw: String): MessageCommand? {
-        val text = raw.trim()
+        val text = raw.trim().trimEnd('?', ' ')
         if (text.isEmpty()) return null
-        for (pattern in patterns) {
+        for ((index, pattern) in patterns.withIndex()) {
             val m = pattern.find(text) ?: continue
-            var contact = m.groupValues[1].trim().trim(',', ':', '.', ' ')
-            val body = m.groupValues[2].trim()
-            if (body.isEmpty()) continue
+            val isBodyFirst = index in bodyFirstPatternIndices
+            var contact = (if (isBodyFirst) m.groupValues[2] else m.groupValues[1]).trim().trim(',', ':', '.', ' ')
+            val body = (if (isBodyFirst) m.groupValues[1] else m.groupValues[2]).trim()
+            if (body.isEmpty() || contact.isEmpty()) continue
+            // Reject missing body like "send a WhatsApp message to Jeswanth" or "open WhatsApp and send a message to Jeswanth".
+            if (isBodyFirst && body.lowercase(Locale.US) in setOf(
+                    "a", "an", "message", "msg", "a message", "a msg", "the message", "text",
+                    "a text", "whatsapp", "a whatsapp", "a whatsapp message", "whatsapp message",
+                )
+            ) {
+                continue
+            }
+            if (!isBodyFirst && contact.lowercase(Locale.US) in setOf("a", "an", "message", "msg", "hi")) continue
             // "send a message to Rajesh saying ..." keeps only the contact name.
-            contact = contact.removePrefix("a ").removePrefix("an ").trim()
-            if (contact.isEmpty()) continue
+            contact = contact.removePrefix("a ").removePrefix("an ").removePrefix("to ").trim()
+            // Avoid accidentally matching "on WhatsApp" inside the contact name.
+            contact = contact.replace(Regex("(?i)\\s+(?:on|in)\\s+$whatsapp$"), "").trim()
+            if (contact.isEmpty() || contact.split(" ").size > 5) continue
+            // Preserve non-message safety: don't intercept media/location/file sends as text.
+            val lowerBody = body.lowercase(Locale.US)
+            if (lowerBody in setOf("my location", "location", "photo", "a photo", "image", "video", "file", "document", "voice note")) {
+                continue
+            }
             return MessageCommand.WhatsApp(contact, body)
         }
+        // Fallback: "open WhatsApp and send a message to Jeswanth hi" is ambiguous, so don't guess.
+        if (noBodySend.matches(text) && !text.lowercase(Locale.US).contains("saying")) return null
         return null
     }
 }

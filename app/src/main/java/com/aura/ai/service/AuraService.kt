@@ -36,6 +36,7 @@ import com.aura.ai.agent.Pilot
 import com.aura.ai.ai.AIProvider
 import com.aura.ai.ai.ProviderFactory
 import com.aura.ai.assistant.AssistantRouter
+import com.aura.ai.assistant.MessageCommandParser
 import com.aura.ai.data.AppSettings
 import com.aura.ai.data.CommandHistory
 import com.aura.ai.data.ProviderKind
@@ -541,7 +542,10 @@ class AuraService : AccessibilityService() {
                     heardSpeech()
                     SessionBus.heard.value = clean
                     statusOverlay.updateHeard(clean)
-                    agent.onHeard(clean, final = false)
+                    // Avoid Pilot launching WhatsApp mid-sentence while AssistantRouter handles the final command.
+                    if (!MessageCommandParser.looksLikeWhatsAppSend(clean)) {
+                        agent.onHeard(clean, final = false)
+                    }
                 }
             },
             onFinal = { text, others ->
@@ -568,6 +572,7 @@ class AuraService : AccessibilityService() {
                         }
                         Timing.record("local_route", routeStart)
                         if (handled) {
+                            agent.cancelEarly()
                             activity.touch(SystemClock.elapsedRealtime())
                             speech?.ensureListening()
                         } else {
@@ -608,6 +613,10 @@ class AuraService : AccessibilityService() {
             var warned = false
             while (true) {
                 delay(5_000)
+                // Keep continuous listening alive even if the platform recognizer stalled after an app switch.
+                if (continuous && speaker != null && !agent.isPaused) {
+                    speech?.ensureListening()
+                }
                 val now = SystemClock.elapsedRealtime()
                 statusOverlay.keepScreenOn(activity.keepScreenOn(now))
                 statusOverlay.updateMeta(

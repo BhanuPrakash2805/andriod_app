@@ -332,35 +332,57 @@ class AccessibilityPhone(
     // ---- text ----
 
     private suspend fun type(text: String, submit: Boolean, screen: Screen) {
-        val field = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: focusOnlyField(screen)
+        val isWhatsApp = screen.pkg.startsWith("com.whatsapp") || frontPackage().startsWith("com.whatsapp")
+        val field = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: focusOnlyField(screen)
+            ?: (if (isWhatsApp) awaitComposer(900) else null)
             ?: throw PhoneException("No text field is selected: tap one first")
         if (field.isPassword) throw PhoneException("Aura AI never types passwords. Please type it yourself")
-        // The field's old text is replaced, not added to: typing the same name again into a search
-        // box that already holds it used to make "NameName" and nothing matched.
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        // Ensure WhatsApp's composer actually takes focus before ACTION_SET_TEXT.
+        if (isWhatsApp) {
+            if (!insertComposerText(field, text)) {
+                throw PhoneException("WhatsApp did not accept the message text. Nothing was sent.")
+            }
+            if (!awaitComposerText(text, VERIFY_TEXT_MS)) {
+                throw PhoneException("I could not confirm the message text in WhatsApp. Nothing was sent.")
+            }
+        } else {
+            // The field's old text is replaced, not added to: typing the same name again into a search
+            // box that already holds it used to make "NameName" and nothing matched.
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            checkNode(field)
+            if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                throw PhoneException("This field won't take text")
+            }
+            delay(100)
         }
-        checkNode(field)
-        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            throw PhoneException("This field won't take text")
-        }
-        delay(100)
         if (!submit) return
 
         // Chat apps (WhatsApp, Telegram, SMS) send with their own Send button; the keyboard
         // action key only adds a new line there. Search boxes have no Send button: there the key submits.
         checkNode(field)
-        val send = findSendButton()
+        val send = findSendButton(if (isWhatsApp) "com.whatsapp" else null)
         if (send != null) {
+            val bubblesBefore = if (isWhatsApp) outgoingBubbles(text).size else 0
             if (clickNode(send)) {
-                delay(180)
+                if (isWhatsApp) {
+                    val state = awaitOutgoing(text, bubblesBefore, SEND_VERIFY_MS)
+                    if (state == OutgoingState.CONFIRMED) return
+                    if (state == OutgoingState.UNKNOWN && settleField(field, text)) return
+                } else {
+                    delay(180)
+                    if (settleField(field, text)) return
+                }
+            }
+            if (!isWhatsApp) {
+                // Non-WhatsApp chat apps: try the keyboard action as a second chance.
+                checkNode(field)
+                field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                delay(250)
                 if (settleField(field, text)) return
             }
-            // The button didn't send: try the keyboard action as a second chance.
-            checkNode(field)
-            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            delay(250)
-            if (settleField(field, text)) return
             throw PhoneException("Typed, but it didn't send. Tap Send yourself, or tell me another way")
         }
         val before = try {

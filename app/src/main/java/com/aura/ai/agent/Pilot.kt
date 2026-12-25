@@ -391,6 +391,20 @@ class Pilot(
 
     fun stop() = halt("Stopped")
 
+    /** Cancels an unfinished early (mid-sentence) mission when the deterministic router handled the final utterance. */
+    fun cancelEarly() {
+        val m = live ?: return
+        if (m.final) return
+        m.cancelled = true
+        linger?.cancel()
+        live = null
+        running = null
+        countingDown = false
+        job?.cancel()
+        job = null
+        show(AgentStatus.listening)
+    }
+
     fun shutdown() {
         job?.cancel()
         job = null

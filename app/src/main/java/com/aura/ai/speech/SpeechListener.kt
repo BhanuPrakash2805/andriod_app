@@ -56,11 +56,20 @@ class SpeechListener(
         listen()
     }
 
-    /** Makes sure the microphone is listening again, for example after Aura finished speaking. */
+    /** Makes sure the microphone is listening again, for example after Aura finished speaking or app switch. */
     fun ensureListening() {
         if (!running || pushToTalk) return
-        if (listening) return
         if (restartTask != null) return
+        if (listening) {
+            // Recover silently if the platform recognizer hung after switching apps / opening keyboard.
+            val idleMs = android.os.SystemClock.elapsedRealtime() - lastCallbackAt
+            if (speaking == null && lastCallbackAt > 0L && idleMs > STALE_LISTENER_MS) {
+                onNote("Speech listener stalled, restarting microphone")
+                lastCallbackAt = android.os.SystemClock.elapsedRealtime()
+                restart(RESTART_MS, recreate = true)
+            }
+            return
+        }
         restart(RESTART_MS, recreate = false)
     }
 
@@ -79,6 +88,7 @@ class SpeechListener(
     private companion object {
         const val VOICE_EVERY_MS = 700L
         const val RESTART_MS = 50L
+        const val STALE_LISTENER_MS = 12_000L
         /** How long the words may stay the same before the sentence is taken as finished. */
         const val SENTENCE_GAP_MS = 1500L
     }
@@ -194,6 +204,7 @@ class SpeechListener(
 
     private var heardInSentence = false
     private var lastVoiceAt = 0L
+    private var lastCallbackAt = 0L
     private var speechStartNanos = 0L
     private var mode = ListenMode.Mode.ONLINE
     private var offlineSince = 0L
@@ -316,6 +327,7 @@ class SpeechListener(
         try {
             recognizer?.startListening(intent)
             listening = true
+            lastCallbackAt = android.os.SystemClock.elapsedRealtime()
         } catch (e: Exception) {
             listening = false
             if (nativeInput != null) fallbackToMic("recognizer rejected audio input")
@@ -357,22 +369,25 @@ class SpeechListener(
 
     private fun listener(id: Long) = object : RecognitionListener {
         private fun current() = running && id == generation
-        override fun onReadyForSpeech(params: Bundle?) = Unit
+        private fun touched() { lastCallbackAt = android.os.SystemClock.elapsedRealtime() }
+        override fun onReadyForSpeech(params: Bundle?) { if (current()) touched() }
         override fun onBeginningOfSpeech() {
             if (current()) {
+                touched()
                 speechStartNanos = Timing.mark()
                 voice()
             }
         }
 
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) { if (current()) touched() }
         override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() { if (current()) onSpeechEnd() }
+        override fun onEndOfSpeech() { if (current()) { touched(); onSpeechEnd() } }
 
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
         override fun onPartialResults(partialResults: Bundle?) {
             if (!current()) return
+            touched()
             renewWatchdog()
             val text = firstResult(partialResults)
             if (text.isNotBlank() && !ownVoice(text)) {
@@ -388,6 +403,7 @@ class SpeechListener(
 
         override fun onResults(results: Bundle?) {
             if (!current() || unreadInput()) return
+            touched()
             if (speechStartNanos > 0L) {
                 Timing.record("speech_recognition", speechStartNanos)
                 speechStartNanos = 0L
@@ -413,6 +429,7 @@ class SpeechListener(
 
         override fun onError(error: Int) {
             if (!current()) return
+            touched()
             listening = false
             if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                 unreadInput()) return

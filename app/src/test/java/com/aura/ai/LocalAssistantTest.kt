@@ -60,7 +60,31 @@ class LocalAssistantTest {
             MessageCommand.WhatsApp("Rajesh", "See you at 5"),
             MessageCommandParser.parse("message Rajesh on WhatsApp saying See you at 5"),
         )
+        assertEquals(
+            MessageCommand.WhatsApp("Jeswanth", "hi"),
+            MessageCommandParser.parse("open WhatsApp and send hi to Jeswanth"),
+        )
+        assertEquals(
+            MessageCommand.WhatsApp("Jeswanth", "Good morning!"),
+            MessageCommandParser.parse("Hey Aura, open WhatsApp and send Good morning! to Jeswanth"),
+        )
+        assertEquals(
+            MessageCommand.WhatsApp("Jeswanth", "hi"),
+            MessageCommandParser.parse("open WhatsApp and send a message to Jeswanth saying hi"),
+        )
+        assertEquals(
+            MessageCommand.WhatsApp("Jeswanth", "hi"),
+            MessageCommandParser.parse("send hi to Jeswanth on WhatsApp"),
+        )
+        assertEquals(
+            MessageCommand.WhatsApp("Jeswanth", "hi"),
+            MessageCommandParser.parse("open WhatsApp send hi to Jeswanth"),
+        )
+        assertTrue(MessageCommandParser.looksLikeWhatsAppSend("open WhatsApp and send hi"))
+        assertFalse(MessageCommandParser.looksLikeWhatsAppSend("open WhatsApp"))
         assertNull(MessageCommandParser.parse("open WhatsApp"))
+        assertNull(MessageCommandParser.parse("open WhatsApp and send a message to Jeswanth"))
+        assertNull(MessageCommandParser.parse("open WhatsApp and send my location to Jeswanth"))
         assertNull(MessageCommandParser.parse("send Rajesh an SMS saying hi"))
         assertNull(MessageCommandParser.parse("send Rajesh a WhatsApp message"))
     }
