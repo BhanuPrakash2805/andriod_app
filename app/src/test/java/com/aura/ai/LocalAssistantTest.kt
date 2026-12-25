@@ -27,6 +27,14 @@ class LocalAssistantTest {
         assertEquals(DeviceCommand.SetAlarm(7, 0, "Alarm"), DeviceCommandParser.parse("set an alarm for 7 am"))
         assertEquals(DeviceCommand.CheckBattery, DeviceCommandParser.parse("check battery"))
         assertEquals(DeviceCommand.CheckBattery, DeviceCommandParser.parse("what is my battery level"))
+        assertEquals(DeviceCommand.CheckStorage, DeviceCommandParser.parse("check storage"))
+        assertEquals(DeviceCommand.CheckDevice, DeviceCommandParser.parse("what phone is this"))
+        assertEquals(DeviceCommand.Flashlight(true), DeviceCommandParser.parse("turn on flashlight"))
+        assertEquals(DeviceCommand.Flashlight(false), DeviceCommandParser.parse("torch off"))
+        assertEquals(DeviceCommand.HealthCheck, DeviceCommandParser.parse("health check"))
+        assertEquals(DeviceCommand.DailyBriefing, DeviceCommandParser.parse("morning briefing"))
+        assertEquals(DeviceCommand.ReadAppNotifications("whatsapp"), DeviceCommandParser.parse("read WhatsApp notifications"))
+        assertEquals(DeviceCommand.ClearNotifications, DeviceCommandParser.parse("clear notifications"))
         assertNull(DeviceCommandParser.parse("open WhatsApp"))
     }
 
@@ -79,6 +87,10 @@ class LocalAssistantTest {
         assertEquals(
             MessageCommand.WhatsApp("Jeswanth", "hi"),
             MessageCommandParser.parse("open WhatsApp send hi to Jeswanth"),
+        )
+        assertEquals(
+            MessageCommand.WhatsApp("Jeswanth", "hi"),
+            MessageCommandParser.parse("send a WhatsApp to Jeswanth saying hi"),
         )
         assertTrue(MessageCommandParser.looksLikeWhatsAppSend("open WhatsApp and send hi"))
         assertFalse(MessageCommandParser.looksLikeWhatsAppSend("open WhatsApp"))

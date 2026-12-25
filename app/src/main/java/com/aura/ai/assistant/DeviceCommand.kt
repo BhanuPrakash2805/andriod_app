@@ -16,6 +16,13 @@ sealed interface DeviceCommand {
     data object ReadLatestMessage : DeviceCommand
     data class Reply(val text: String) : DeviceCommand
     data object CheckBattery : DeviceCommand
+    data object CheckStorage : DeviceCommand
+    data object CheckDevice : DeviceCommand
+    data object HealthCheck : DeviceCommand
+    data object DailyBriefing : DeviceCommand
+    data class Flashlight(val on: Boolean) : DeviceCommand
+    data class ReadAppNotifications(val app: String) : DeviceCommand
+    data object ClearNotifications : DeviceCommand
     data class FindContact(val name: String) : DeviceCommand
     data object EmergencyHelp : DeviceCommand
     data object CallEmergencyContact : DeviceCommand
@@ -66,10 +73,39 @@ object DeviceCommandParser {
             if (text.isNotEmpty()) return DeviceCommand.Reply(text)
         }
 
+        if (t in setOf("clear notifications", "clear my notifications", "dismiss aura notifications")) {
+            return DeviceCommand.ClearNotifications
+        }
+        Regex("^(?:please )?(?:read|check|any) (?:my )?(whatsapp|telegram|instagram|gmail|sms|messages) (?:notifications|messages)$").find(t)?.let {
+            return DeviceCommand.ReadAppNotifications(it.groupValues[1])
+        }
+        Regex("^(?:please )?read (?:my )?notifications from (.+)$").find(t)?.let {
+            val app = it.groupValues[1].trim()
+            if (app.isNotEmpty() && app.split(" ").size <= 3) return DeviceCommand.ReadAppNotifications(app)
+        }
         if (t in setOf("read my notifications", "read notifications", "read the notifications", "check notifications",
                 "what notifications", "what notifications do i have", "any notifications", "my notifications",
                 "notificationlu chaduvu", "notifications chaduvu")
         ) return DeviceCommand.ReadNotifications
+
+        if (t in setOf("health check", "aura health", "run diagnostics", "diagnostics", "check aura status", "check permissions")) {
+            return DeviceCommand.HealthCheck
+        }
+        if (t in setOf("daily briefing", "morning briefing", "give me my briefing", "read my briefing", "my briefing", "today s briefing")) {
+            return DeviceCommand.DailyBriefing
+        }
+        if (t in setOf("turn on flashlight", "flashlight on", "turn flashlight on", "turn on torch", "torch on", "turn torch on", "light on")) {
+            return DeviceCommand.Flashlight(true)
+        }
+        if (t in setOf("turn off flashlight", "flashlight off", "turn flashlight off", "turn off torch", "torch off", "turn torch off", "light off")) {
+            return DeviceCommand.Flashlight(false)
+        }
+        if (t in setOf("check storage", "my storage", "storage level", "how much storage", "free storage", "storage space", "available storage")) {
+            return DeviceCommand.CheckStorage
+        }
+        if (t in setOf("what phone is this", "device info", "my phone info", "android version", "what android version")) {
+            return DeviceCommand.CheckDevice
+        }
 
         if (t in setOf(
                 "read my latest message", "read the latest message", "read latest message", "read my last message",

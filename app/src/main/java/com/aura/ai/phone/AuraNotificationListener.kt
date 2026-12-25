@@ -35,6 +35,7 @@ class AuraNotificationListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         if (NotificationStore.listener === this) NotificationStore.listener = null
+        NotificationStore.prune()
         super.onListenerDisconnected()
     }
 
@@ -114,19 +115,50 @@ object NotificationStore {
         items.removeAll { it.key == key }
     }
 
-    fun recent(): List<RecentNotification> = items.toList()
+    private const val MAX_AGE_MS = 24 * 60 * 60_000L
 
-    fun latestMessage(): RecentNotification? =
-        items.filter { it.messaging && (it.text.isNotBlank() || it.title.isNotBlank()) }
+    fun prune(now: Long = System.currentTimeMillis()) {
+        items.removeAll { now - it.postedAt > MAX_AGE_MS }
+    }
+
+    fun clear() {
+        items.clear()
+    }
+
+    fun recent(): List<RecentNotification> {
+        prune()
+        return items.toList()
+    }
+
+    fun latestMessage(): RecentNotification? {
+        prune()
+        return items.filter { it.messaging && (it.text.isNotBlank() || it.title.isNotBlank()) }
             .sortedByDescending { it.postedAt }.firstOrNull()
+    }
 
     fun readNotifications(): String {
+        prune()
         val list = items.filter { it.text.isNotBlank() || it.title.isNotBlank() }.take(5)
         if (list.isEmpty()) return "There are no notifications right now."
         return "You have ${items.size} notifications. " + list.joinToString(". ") { e ->
             val who = if (e.title.isNotBlank()) "from ${e.title}" else "from ${e.appLabel}"
             val body = e.text.ifBlank { e.appLabel }
             "$who: ${body.take(160)}"
+        } + "."
+    }
+
+    fun readFromApp(appQuery: String): String {
+        prune()
+        val q = appQuery.trim().lowercase()
+        if (q.isEmpty()) return readNotifications()
+        val matches = items.filter {
+            (it.text.isNotBlank() || it.title.isNotBlank()) &&
+                (it.appLabel.lowercase().contains(q) || it.packageName.lowercase().contains(q))
+        }.sortedByDescending { it.postedAt }.take(5)
+        if (matches.isEmpty()) return "I don't see any recent notifications from $appQuery."
+        return matches.joinToString(". ") { e ->
+            val who = if (e.title.isNotBlank()) "from ${e.title}" else "from ${e.appLabel}"
+            "$who: ${e.text.ifBlank { e.appLabel }.take(160)}"
         } + "."
     }
 

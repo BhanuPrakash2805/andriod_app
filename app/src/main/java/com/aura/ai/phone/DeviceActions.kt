@@ -9,8 +9,11 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.Settings
@@ -194,6 +197,27 @@ class DeviceActions(private val context: Context) {
         return "I couldn't find a contact named $name."
     }
 
+    // ---- flashlight / torch ----
+
+    fun setFlashlight(on: Boolean): String {
+        return try {
+            val cm = context.getSystemService(CameraManager::class.java)
+                ?: return "Flashlight is not available on this phone."
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return "This phone has no flashlight."
+            cm.setTorchMode(cameraId, on)
+            if (on) "Flashlight turned on." else "Flashlight turned off."
+        } catch (e: Exception) {
+            "I couldn't control the flashlight right now. The camera may be in use."
+        }
+    }
+
     fun sendSms(number: String, text: String): String {
         if (!granted(Manifest.permission.SEND_SMS)) {
             return "Allow SMS permission in Aura settings so I can send the message."
@@ -201,7 +225,12 @@ class DeviceActions(private val context: Context) {
         val clean = number.replace(Regex("[^0-9+]"), "")
         if (clean.length < 3) return "I don't have a valid phone number for the message."
         return try {
-            val sms = SmsManager.getDefault()
+            val sms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            } ?: return "SMS service is not available on this phone."
             val parts = sms.divideMessage(text)
             if (parts.size > 1) sms.sendMultipartTextMessage(clean, null, parts, null, null)
             else sms.sendTextMessage(clean, null, text, null, null)

@@ -343,8 +343,8 @@ class AuraService : AccessibilityService() {
         SessionBus.add("Wake word listening on-device for Hey Aura")
     }
 
-    private fun stopWakeLoopOnly() {
-        wakeLoop?.stop()
+    private fun stopWakeLoopOnly(waitForRelease: Boolean = false) {
+        if (waitForRelease) wakeLoop?.stopAndWait(500L) else wakeLoop?.stop()
         wakeLoop = null
         wakeForeground = false
     }
@@ -405,7 +405,7 @@ class AuraService : AccessibilityService() {
         val (mainProvider, backupProvider) = providers
         val usage = UsageStore(this)
 
-        stopWakeLoopOnly()
+        stopWakeLoopOnly(waitForRelease = true)
         warmTts?.quiet()
 
         val hands = AccessibilityPhone(this, payments, ::stopSession, ::turnOffAccess)
@@ -644,21 +644,23 @@ class AuraService : AccessibilityService() {
         }
 
         // Voice verification gate: every manual session must verify the enrolled owner voice.
+        // Wait for the prompt TTS to finish before capturing, so Aura never records its own voice.
         if (settings.voiceVerification && !wakeVerified) {
-            voice.say("Please say Hey Aura to verify your voice.")
-            sessionScope.launch {
-                val verified = withContext(Dispatchers.IO) {
-                    runCatching { VoiceVerifier(this@AuraService).captureAndVerify() }.getOrDefault(false)
-                }
-                if (verified) {
-                    SessionBus.add("Owner voice verified")
-                    voice.say(if (continuous) "Yes, I'm listening." else "Hold the talk button and speak.")
-                    listener.start()
-                } else {
-                    SessionBus.add("Voice verification failed: session stopped")
-                    voice.say("I could not verify your voice. This session will stop.")
-                    delay(2200)
-                    stopSession()
+            voice.sayAndThen("Please say Hey Aura to verify your voice.") {
+                sessionScope.launch {
+                    val verified = withContext(Dispatchers.IO) {
+                        runCatching { VoiceVerifier(this@AuraService).captureAndVerify() }.getOrDefault(false)
+                    }
+                    if (verified) {
+                        SessionBus.add("Owner voice verified")
+                        voice.say(if (continuous) "Yes, I'm listening." else "Hold the talk button and speak.")
+                        listener.start()
+                    } else {
+                        SessionBus.add("Voice verification failed: session stopped")
+                        voice.say("I could not verify your voice. This session will stop.")
+                        delay(2200)
+                        stopSession()
+                    }
                 }
             }
         } else {

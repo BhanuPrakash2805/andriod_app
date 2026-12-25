@@ -214,7 +214,8 @@ class VisionManager(
                 Horizontal.RIGHT -> "on your right"
                 Horizontal.AHEAD -> "straight ahead"
             }
-            onAnswer("I can see ${if (p.label.first() in "aeiou") "an" else "a"} ${p.label} $side, ${p.proximity.replace("a few steps away", "a few steps away")}.")
+            val article = if (p.label.firstOrNull()?.lowercaseChar() in listOf('a', 'e', 'i', 'o', 'u')) "an" else "a"
+            onAnswer("I can see $article ${p.label} $side, ${p.proximity.replace("a few steps away", "a few steps away")}.")
             return
         }
         if (remoteAllowed()) {
@@ -248,7 +249,8 @@ class VisionManager(
                 Horizontal.RIGHT -> "on your right"
                 Horizontal.AHEAD -> "straight ahead"
             }
-            onAnswer("This looks like ${if (p.label.first() in "aeiou") "an" else "a"} ${p.label}, $side.")
+            val article = if (top.label.firstOrNull()?.lowercaseChar() in listOf('a', 'e', 'i', 'o', 'u')) "an" else "a"
+            onAnswer("This looks like $article ${p.label}, $side.")
         }
     }
 

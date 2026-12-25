@@ -68,6 +68,7 @@ class Speaker(
     private var count = 0
     private var active = 0
     private var current = ""
+    private val completionCallbacks = HashMap<String, () -> Unit>()
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         main.post {
@@ -103,30 +104,58 @@ class Speaker(
                 }
             }
 
-            override fun onDone(utteranceId: String?) = finished()
+            override fun onDone(utteranceId: String?) = finished(utteranceId)
 
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) = finished()
+            override fun onError(utteranceId: String?) = finished(utteranceId)
 
-            override fun onStop(utteranceId: String?, interrupted: Boolean) = finished()
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = finished(utteranceId)
         })
     }
 
-    private fun finished() {
+    private fun finished(utteranceId: String? = null) {
         main.post {
+            val cb = if (utteranceId != null) completionCallbacks.remove(utteranceId) else null
             if (active > 0 && --active == 0) {
                 // The microphone can still catch the end of the sound for a moment.
                 main.postDelayed({ if (active == 0) onSpeaking(null) }, ECHO_TAIL_MS)
             }
+            if (cb != null) main.postDelayed({ cb() }, VERIFY_TAIL_MS)
         }
     }
 
     /** Speaks [text], replacing anything still being said. */
     fun say(text: String) {
+        sayInternal(text, null)
+    }
+
+    /** Speaks [text] and calls [onFinished] on the main thread after playback ends (with a safety fallback). */
+    fun sayAndThen(text: String, onFinished: () -> Unit) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() || !ready) {
+            main.post { onFinished() }
+            return
+        }
+        var invoked = false
+        val once = {
+            if (!invoked) {
+                invoked = true
+                onFinished()
+            }
+        }
+        sayInternal(clean, once)
+        main.postDelayed(once, 4500L)
+    }
+
+    private fun sayInternal(text: String, onFinished: (() -> Unit)?) {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            onFinished?.invoke()
+            return
+        }
         if (!ready) {
             pending = clean
+            onFinished?.let { main.postDelayed(it, 600L) }
             return
         }
         current = clean
@@ -136,14 +165,18 @@ class Speaker(
             tts.language = locale
             spokenIn = locale
         }
-        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, Bundle(), "sj-${count++}")
+        val id = "sj-${count++}"
+        if (onFinished != null) completionCallbacks[id] = onFinished
+        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, Bundle(), id)
     }
 
     fun quiet() {
+        completionCallbacks.clear()
         if (ready) tts.stop()
     }
 
     fun shutdown() {
+        completionCallbacks.clear()
         main.removeCallbacksAndMessages(null)
         tts.stop()
         tts.shutdown()
@@ -152,5 +185,6 @@ class Speaker(
 
     private companion object {
         const val ECHO_TAIL_MS = 350L
+        const val VERIFY_TAIL_MS = 220L
     }
 }

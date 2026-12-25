@@ -12,7 +12,7 @@ features from [Joyride](https://github.com/fundotinc/joyride) (MIT). See
 
 Click this link to download the APK directly (Chrome saves the file at once):
 
-**[Download Aura AI v3.0.2 APK (signed)](https://github.com/BhanuPrakash2805/andriod_app/releases/download/v3.0.2/aura-ai-v3.0.2-release-signed.apk)**
+**[Download Aura AI v3.1.0 APK (signed)](https://github.com/BhanuPrakash2805/andriod_app/releases/download/v3.1.0/aura-ai-v3.1.0-release-signed.apk)**
 
 This release APK is signed with the project release key (`CN=Aura AI`). To install, open
 the downloaded file and allow "Install unknown apps". Builds without signing secrets are

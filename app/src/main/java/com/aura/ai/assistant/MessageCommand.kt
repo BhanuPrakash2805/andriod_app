@@ -15,16 +15,15 @@ object MessageCommandParser {
     // The message text is kept exactly as dictated (case and punctuation preserved).
     private val patterns = listOf(
         // "open WhatsApp and send a message to Jeswanth saying hi"
-        Regex("(?i)^$lead(?:open|launch|go\\s+to)\\s+$whatsapp(?:\\s+(?:and|then|to)|,)?\\s+(?:send|text|message|msg)\\s+(?:a\\s+|an\\s+)?(?:$whatsapp\\s+)?(?:message|msg)?\\s*(?:to\\s+)?(.+?)\\s+$say\\s*(.+)$"),
+        Regex("(?i)^$lead(?:open|launch|go\\s+to)\\s+$whatsapp(?:\\s+(?:and|then|to)|,)?\\s+(?:send|text|message|msg|tell)\\s+(?:a\\s+|an\\s+)?(?:$whatsapp\\s+)?(?:message|msg)?\\s*(?:to\\s+)?(.+?)\\s+$say\\s*(.+)$"),
         // "open WhatsApp and send hi to Jeswanth" / "open WhatsApp and say hi to Jeswanth"
         Regex("(?i)^$lead(?:open|launch|go\\s+to)\\s+$whatsapp(?:\\s+(?:and|then)|,)?\\s+(?:send|say|type|write)\\s+(?:a\\s+message\\s+|message\\s+|msg\\s+)?(.+?)\\s+to\\s+(.+)$", RegexOption.IGNORE_CASE),
-        // "open WhatsApp and message Jeswanth hi" (wait — handled below carefully via group swap!)
         // "message Jeswanth on WhatsApp saying hi"
-        Regex("(?i)^$lead(?:message|text|msg|send)\\s+(.+?)\\s+(?:on|in)\\s+$whatsapp\\s+(?:message|msg)?\\s*$say\\s*(.+)$"),
+        Regex("(?i)^$lead(?:message|text|msg|send|tell)\\s+(.+?)\\s+(?:on|in)\\s+$whatsapp\\s+(?:message|msg)?\\s*$say\\s*(.+)$"),
         // "send Jeswanth a WhatsApp message saying hi"
-        Regex("(?i)^$lead(?:send|text|message)\\s+(.+?)\\s+(?:a\\s+|an\\s+)?$whatsapp\\s+(?:message|msg)?\\s*$say\\s*(.+)$"),
-        // "send a WhatsApp message to Jeswanth saying hi"
-        Regex("(?i)^$lead(?:send|text|message)\\s+(?:a\\s+|an\\s+)?$whatsapp\\s+(?:message|msg)?\\s+to\\s+(.+?)\\s+$say\\s*(.+)$"),
+        Regex("(?i)^$lead(?:send|text|message|tell)\\s+(.+?)\\s+(?:a\\s+|an\\s+)?$whatsapp\\s+(?:message|msg)?\\s*$say\\s*(.+)$"),
+        // "send a WhatsApp message to Jeswanth saying hi" / "send a WhatsApp to Jeswanth saying hi"
+        Regex("(?i)^$lead(?:send|text|message)\\s+(?:a\\s+|an\\s+)?$whatsapp\\s+(?:message\\s+|msg\\s+)?to\\s+(.+?)\\s+$say\\s*(.+)$"),
         // "send hi to Jeswanth on WhatsApp" / "send a message hi to Jeswanth in WhatsApp"
         Regex("(?i)^$lead(?:send|say)\\s+(?:a\\s+message\\s+|message\\s+|msg\\s+)?(.+?)\\s+to\\s+(.+?)\\s+(?:on|in)\\s+$whatsapp$"),
         // "WhatsApp Jeswanth saying hi"

@@ -9,7 +9,10 @@ package com.aura.ai.assistant
 
 import android.app.AlarmManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import com.aura.ai.accessibility.ScreenNarrator
 import com.aura.ai.accessibility.ScreenQueries
 import com.aura.ai.accessibility.ScreenTask
@@ -24,16 +27,19 @@ import com.aura.ai.diag.Timing
 import com.aura.ai.model.Dir
 import com.aura.ai.model.Move
 import com.aura.ai.model.Screen
+import com.aura.ai.phone.AppCatalog
 import com.aura.ai.phone.Contact as PhoneContact
 import com.aura.ai.phone.ContactMatch
 import com.aura.ai.phone.ContactReply
 import com.aura.ai.phone.ContactStore
+import com.aura.ai.phone.DailyBriefing
 import com.aura.ai.phone.DeviceActions
 import com.aura.ai.phone.MemoryStore
 import com.aura.ai.phone.NotificationStore
 import com.aura.ai.phone.PhoneControl
 import com.aura.ai.phone.PhoneResult
 import com.aura.ai.phone.Reminders
+import com.aura.ai.voice.VoiceStore
 import com.aura.ai.voice.WakePhrase
 import com.aura.ai.vision.Horizontal
 import com.aura.ai.vision.VisionCommand
@@ -604,6 +610,17 @@ class AssistantRouter(
                 }
             }
             DeviceCommand.ReadNotifications -> say(NotificationStore.readNotifications())
+            is DeviceCommand.ReadAppNotifications -> {
+                if (!NotificationStore.isAccessEnabled(context)) {
+                    say("Notification access is off. Turn on Notification access for Aura in settings.")
+                } else {
+                    say(NotificationStore.readFromApp(cmd.app))
+                }
+            }
+            DeviceCommand.ClearNotifications -> {
+                NotificationStore.clear()
+                say("Cleared Aura's saved notification list.")
+            }
             DeviceCommand.ReadLatestMessage -> {
                 if (!NotificationStore.isAccessEnabled(context)) {
                     say("Notification access is off. Turn on Notification access for Aura in settings.")
@@ -620,6 +637,17 @@ class AssistantRouter(
                 val info = phone()?.deviceInfo("battery").orEmpty()
                 say(info.ifBlank { "I can't read the battery level right now." })
             }
+            DeviceCommand.CheckStorage -> {
+                val info = phone()?.deviceInfo("storage").orEmpty()
+                say(info.ifBlank { "Storage information is not available right now." })
+            }
+            DeviceCommand.CheckDevice -> {
+                val info = phone()?.deviceInfo("device").orEmpty()
+                say(info.ifBlank { "This is a ${Build.MANUFACTURER} ${Build.MODEL} running Android ${Build.VERSION.RELEASE}." })
+            }
+            is DeviceCommand.Flashlight -> say(device.setFlashlight(cmd.on))
+            DeviceCommand.DailyBriefing -> say(DailyBriefing.build(context, settings))
+            DeviceCommand.HealthCheck -> say(buildHealthReport())
             is DeviceCommand.FindContact -> return handleFindContact(cmd.name)
             is DeviceCommand.Reply -> {
                 val latest = NotificationStore.latestMessage()
@@ -663,6 +691,35 @@ class AssistantRouter(
             }
         }
         return true
+    }
+
+    // ---- health check ----
+
+    private fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun buildHealthReport(): String {
+        val issues = ArrayList<String>()
+        if (phone() == null) issues.add("accessibility is off")
+        if (!granted(android.Manifest.permission.RECORD_AUDIO)) issues.add("microphone permission is missing")
+        if (!granted(android.Manifest.permission.READ_CONTACTS)) issues.add("contacts permission is off")
+        if (!granted(android.Manifest.permission.CAMERA)) issues.add("camera permission is off")
+        if (!NotificationStore.isAccessEnabled(context)) issues.add("notification access is off")
+        val pm = context.getSystemService(PowerManager::class.java)
+        if (pm != null && !pm.isIgnoringBatteryOptimizations(context.packageName)) {
+            issues.add("battery optimization is on, which can stop background listening")
+        }
+        if (settings.voiceVerification && !VoiceStore(context).hasProfile()) {
+            issues.add("voice is not enrolled")
+        }
+        val appCount = AppCatalog.peek()?.size ?: 0
+        val mode = "${settings.provider.label} mode"
+        return if (issues.isEmpty()) {
+            "Aura health check passed. All permissions and background battery settings look good. Running $mode with $appCount apps cached."
+        } else {
+            "Aura health check found ${issues.size} ${if (issues.size == 1) "issue" else "issues"}: " +
+                issues.joinToString("; ") + ". Running $mode."
+        }
     }
 
     // ---- contacts and WhatsApp ----

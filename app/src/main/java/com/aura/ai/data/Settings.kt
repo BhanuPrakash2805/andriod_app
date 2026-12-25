@@ -269,20 +269,23 @@ class AppSettings(context: Context) {
 class CommandHistory(context: Context) {
     private val prefs = context.getSharedPreferences("history", Context.MODE_PRIVATE)
 
-    fun lines(): List<String> =
+    fun lines(): List<String> = synchronized(LOCK) {
         prefs.getString("lines", "").orEmpty().split("\n").filter { it.isNotBlank() }
+    }
 
-    fun add(line: String) {
+    fun add(line: String) = synchronized(LOCK) {
         val clean = line.replace("\n", " ").trim().take(200)
         if (clean.isEmpty()) return
-        val next = (lines() + clean).takeLast(MAX)
+        val current = prefs.getString("lines", "").orEmpty().split("\n").filter { it.isNotBlank() }
+        val next = (current + clean).takeLast(MAX)
         prefs.edit().putString("lines", next.joinToString("\n")).apply()
     }
 
-    fun clear() = prefs.edit().remove("lines").apply()
+    fun clear() = synchronized(LOCK) { prefs.edit().remove("lines").apply() }
 
     companion object {
         const val MAX = 40
+        private val LOCK = Any()
     }
 }
 

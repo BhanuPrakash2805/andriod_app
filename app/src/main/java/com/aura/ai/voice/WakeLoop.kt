@@ -34,9 +34,18 @@ class WakeLoop(
     }
 
     fun stop() {
+        stopAndWait(0L)
+    }
+
+    /** Stops the wake loop and optionally waits briefly for [AudioRecord.release] before mic handoff. */
+    fun stopAndWait(timeoutMs: Long) {
         running = false
+        val t = thread
         runCatching { record?.stop() }
-        thread?.interrupt()
+        t?.interrupt()
+        if (timeoutMs > 0L && t != null && t !== Thread.currentThread()) {
+            runCatching { t.join(timeoutMs) }
+        }
         thread = null
         record = null
     }
