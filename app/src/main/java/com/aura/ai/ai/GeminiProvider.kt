@@ -40,10 +40,8 @@ class GeminiProvider(
     override val id: String = "gemini"
     override val displayName: String = "Gemini"
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
+    private val http = Http.base.newBuilder()
         .readTimeout(timeoutSec.coerceIn(1, 600), TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     @Volatile private var active: Call? = null

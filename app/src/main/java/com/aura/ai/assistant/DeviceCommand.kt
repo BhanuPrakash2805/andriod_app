@@ -15,6 +15,8 @@ sealed interface DeviceCommand {
     data object ReadNotifications : DeviceCommand
     data object ReadLatestMessage : DeviceCommand
     data class Reply(val text: String) : DeviceCommand
+    data object CheckBattery : DeviceCommand
+    data class FindContact(val name: String) : DeviceCommand
     data object EmergencyHelp : DeviceCommand
     data object CallEmergencyContact : DeviceCommand
     data object ShareLocationEmergency : DeviceCommand
@@ -79,6 +81,10 @@ object DeviceCommandParser {
             if (!t.contains("reply")) return DeviceCommand.ReadLatestMessage
         }
 
+        // Local contacts search: "find Rajesh". Object and nearby-place questions stay with
+        // vision and maps so existing camera and travel commands keep working.
+        parseFindContact(t)?.let { return it }
+
         // Volume
         parseVolume(t)?.let { return it }
         parseBrightness(t)?.let { return it }
@@ -102,6 +108,14 @@ object DeviceCommandParser {
             }
         }
 
+        if (t.contains("battery") && !t.contains("saver")) {
+            val asks = t in setOf("battery", "check battery", "check my battery", "battery level", "my battery",
+                "battery status", "battery percentage", "how much battery", "what is my battery", "show battery") ||
+                t.startsWith("check battery") || t.startsWith("battery level") || t.startsWith("how much battery") ||
+                t.startsWith("what is my battery") || t.contains("battery entha") || t.contains("battery percent")
+            if (asks) return DeviceCommand.CheckBattery
+        }
+
         parseTimer(t)?.let { return it }
         parseAlarm(t)?.let { return it }
 
@@ -117,6 +131,35 @@ object DeviceCommandParser {
             }
         }
         return null
+    }
+
+    private val visionObjects = setOf(
+        "door", "chair", "table", "stairs", "staircase", "car", "bus", "bike", "tv", "television",
+        "phone", "mobile", "keys", "key", "glasses", "spectacles", "bottle", "cup", "book", "bag",
+        "shoes", "person", "man", "woman", "exit", "sign", "board", "medicine", "bill", "object",
+        "screen", "window", "wall", "floor", "road", "light", "fan", "switch", "tap", "clock",
+        "remote", "laptop", "camera", "bed", "sofa", "fridge", "kitchen", "bathroom", "toilet", "room",
+    )
+
+    private val travelOrSearch = setOf(
+        "nearest", "closest", "nearby", "near", "around", "destination", "route", "directions",
+        "place", "hospital", "petrol", "station", "atm", "hotel", "restaurant", "weather",
+    )
+
+    private fun parseFindContact(t: String): DeviceCommand? {
+        val m = Regex("^(?:please )?(?:find|find contact|search contact|search for|look up|lookup)\\s+(?:(?:a|the)\\s+)?(?:contact\\s+)?(?:named |called )?(.+)$").find(t)
+            ?: return null
+        var name = m.groupValues[1].trim().removePrefix("my ").trim()
+        while (true) {
+            val next = name.removeSuffix(" please").removeSuffix(" bro").removeSuffix(" now").trim()
+            if (next == name) break
+            name = next
+        }
+        if (name.isEmpty() || name.split(" ").size > 5) return null
+        if (name.contains(" on ") || name.contains(" in ")) return null
+        val words = name.split(" ")
+        if (words.any { it in visionObjects || it in travelOrSearch }) return null
+        return DeviceCommand.FindContact(name)
     }
 
     private fun parseVolume(t: String): DeviceCommand? {

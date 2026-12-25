@@ -13,19 +13,26 @@ import android.os.Build
 import com.aura.ai.accessibility.ScreenNarrator
 import com.aura.ai.accessibility.ScreenQueries
 import com.aura.ai.accessibility.ScreenTask
+import com.aura.ai.agent.FastPath
 import com.aura.ai.agent.StatusQuestion
 import com.aura.ai.agent.Telugu
 import com.aura.ai.agent.Words
 import com.aura.ai.ai.AIProvider
 import com.aura.ai.data.AppSettings
 import com.aura.ai.data.SecretStore
+import com.aura.ai.diag.Timing
 import com.aura.ai.model.Dir
 import com.aura.ai.model.Move
 import com.aura.ai.model.Screen
+import com.aura.ai.phone.Contact as PhoneContact
+import com.aura.ai.phone.ContactMatch
+import com.aura.ai.phone.ContactReply
+import com.aura.ai.phone.ContactStore
 import com.aura.ai.phone.DeviceActions
 import com.aura.ai.phone.MemoryStore
 import com.aura.ai.phone.NotificationStore
 import com.aura.ai.phone.PhoneControl
+import com.aura.ai.phone.PhoneResult
 import com.aura.ai.phone.Reminders
 import com.aura.ai.voice.WakePhrase
 import com.aura.ai.vision.Horizontal
@@ -33,7 +40,7 @@ import com.aura.ai.vision.VisionCommand
 import com.aura.ai.vision.VisionCommands
 import com.aura.ai.vision.VisionManager
 import com.aura.ai.vision.VisionMath
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import java.text.SimpleDateFormat
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -62,12 +69,15 @@ class AssistantRouter(
         data class MemoryValue(val key: String, val value: String, val sensitive: Boolean) : Pending
         data class Call(val target: String, val label: String, val direct: Boolean) : Pending
         data class LocationShare(val name: String, val number: String, val message: String) : Pending
+        data class WhatsApp(val contact: PhoneContact, val number: String, val text: String) : Pending
+        data class WhatsAppChoose(val query: String, val text: String, val contacts: List<PhoneContact>) : Pending
     }
 
     var lastAnswer: String = ""
         private set
     private var pending: Pending? = null
     private val memory = MemoryStore(context)
+    private val contacts = ContactStore(context)
     private val device = DeviceActions(context)
     private val weather = WeatherService()
     private val news = NewsService()
@@ -123,20 +133,50 @@ class AssistantRouter(
         }
 
         // 2. Pending confirmations (yes / no / new command cancels).
+        // Only yes/no-like words keep the pending action alive. A real command clears it, so
+        // a contact like "Ramesh" cannot be mistaken for a no.
         val waiting = pending
         if (waiting != null) {
-            if (isYes(latin)) {
+            if (waiting is Pending.WhatsAppChoose) {
+                val picked = pickContact(waiting.contacts, latin)
+                if (picked != null) {
+                    pending = null
+                    return startWhatsApp(picked, waiting.text)
+                }
+                if (isNo(latin)) {
+                    pending = null
+                    say("Okay, cancelled.")
+                    return true
+                }
+                // Let clear new commands break out instead of trapping the user.
+                val startsNewCommand = DeviceCommandParser.parse(raw) != null ||
+                    FastPath.parse(raw) != null ||
+                    MessageCommandParser.parse(raw) != null
+                if (!startsNewCommand) {
+                    say("Which contact do you mean? " + ContactReply.choices(waiting.contacts))
+                    return true
+                }
                 pending = null
-                execute(waiting)
-                return true
-            }
-            if (isNo(latin)) {
+            } else {
+                if (isYes(latin)) {
+                    pending = null
+                    execute(waiting)
+                    return true
+                }
+                if (isNo(latin)) {
+                    pending = null
+                    say(
+                        when (waiting) {
+                            is Pending.LocationShare -> "Okay, I did not send your location."
+                            is Pending.WhatsApp -> "Okay, cancelled. The message is still in the chat box as a draft."
+                            else -> "Okay, cancelled."
+                        }
+                    )
+                    return true
+                }
+                // The user moved on to something else: drop the pending action safely.
                 pending = null
-                say(if (waiting is Pending.LocationShare) "Okay, I did not send your location." else "Okay, cancelled.")
-                return true
             }
-            // The user moved on to something else: drop the pending action safely.
-            pending = null
         }
 
         // 3. Repeat / stop speaking.
@@ -154,7 +194,46 @@ class AssistantRouter(
             return true
         }
 
-        // 4. Vision (camera) commands.
+        // 4. Deterministic local phone commands: contact search, settings, alarm, battery.
+        // Never sent to a cloud model.
+        val parseStart = Timing.mark()
+        val deviceCmd = DeviceCommandParser.parse(raw)
+        if (deviceCmd != null) {
+            Timing.record("intent_parse", parseStart)
+            if (deviceCmd is DeviceCommand.FindContact) return handleFindContact(deviceCmd.name)
+            return handleDevice(deviceCmd)
+        }
+
+        // 4b. Local open-app: resolve from the cached app catalogue and launch at once.
+        val appAsk = FastPath.parse(raw)
+        if (appAsk is FastPath.Ask.Open) {
+            Timing.record("intent_parse", parseStart)
+            val p = phone()
+            if (p == null) {
+                say("I can't open apps right now.")
+                return true
+            }
+            try {
+                say(p.launchApp(appAsk.app))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say(e.message?.takeIf { it.isNotBlank() } ?: "I couldn't open that app.")
+            }
+            return true
+        }
+
+        // 4c. Deterministic WhatsApp message: type, verify, then ask before sending.
+        val messageCommand = MessageCommandParser.parse(raw)
+        if (messageCommand != null) {
+            Timing.record("intent_parse", parseStart)
+            return when (messageCommand) {
+                is MessageCommand.WhatsApp -> handleWhatsApp(messageCommand)
+            }
+        }
+        Timing.record("intent_parse", parseStart)
+
+        // 5. Vision (camera) commands.
         val visionCommand = VisionCommands.parse(raw)
         if (visionCommand != null && visionCommand !is VisionCommand.Stop) {
             val vm = vision()
@@ -186,11 +265,6 @@ class AssistantRouter(
         // 7. Reminders.
         if (handleReminders(raw, latin)) return true
 
-        // 8. Deterministic phone controls, messages, notifications, emergency.
-        val deviceCommand = DeviceCommandParser.parse(raw)
-        if (deviceCommand != null) {
-            return handleDevice(deviceCommand)
-        }
         // Loose "latest message" phrasings.
         if ((latin.contains("message") || latin.contains("messages")) &&
             (latin.contains("latest") || latin.contains("last") || latin.contains("new") || latin.contains("any")) &&
@@ -250,13 +324,9 @@ class AssistantRouter(
 
     // ---- confirmations ----
 
-    private fun isYes(t: String): Boolean =
-        t in setOf("yes", "yeah", "yep", "ok", "okay", "send", "send it", "confirm", "do it", "sure", "please do", "correct", "right", "avunu", "ha", "sare", "send cheyi", "send chey") ||
-            t.startsWith("yes ")
+    private fun isYes(t: String): Boolean = Confirmation.isYes(t)
 
-    private fun isNo(t: String): Boolean =
-        t in setOf("no", "nope", "cancel", "don t", "dont", "do not", "don t send", "do not send", "don t save", "vaddu", "kadu", "no no", "stop", "leave it") ||
-            t.startsWith("no ")
+    private fun isNo(t: String): Boolean = Confirmation.isNo(t)
 
     private suspend fun execute(p: Pending) {
         when (p) {
@@ -284,6 +354,22 @@ class AssistantRouter(
                 say(result)
             }
             is Pending.LocationShare -> say(device.sendSms(p.number, p.message))
+            is Pending.WhatsApp -> {
+                val control = phone()
+                if (control == null) {
+                    say("I can't send the WhatsApp message right now. It is still in the chat box as a draft.")
+                    return
+                }
+                val result = try {
+                    control.sendWhatsApp(p.number, p.text)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    PhoneResult(false, "I couldn't send the message. It is still in the chat box as a draft. Please check WhatsApp.")
+                }
+                say(if (result.ok) "Message sent to ${p.contact.name}." else result.message)
+            }
+            is Pending.WhatsAppChoose -> Unit
         }
     }
 
@@ -486,9 +572,24 @@ class AssistantRouter(
                 if (result.needsSettings) device.openWriteSettings()
                 say(result.message)
             }
-            is DeviceCommand.OpenSettings -> say(device.openSettings(cmd.pane))
-            is DeviceCommand.SetAlarm -> say(device.setAlarm(cmd.hour, cmd.minute, cmd.label))
-            is DeviceCommand.SetTimer -> say(device.setTimer(cmd.seconds, cmd.label))
+            is DeviceCommand.OpenSettings -> {
+                val start = Timing.mark()
+                val msg = device.openSettings(cmd.pane)
+                Timing.record("app_dispatch", start)
+                say(msg)
+            }
+            is DeviceCommand.SetAlarm -> {
+                val start = Timing.mark()
+                val msg = device.setAlarm(cmd.hour, cmd.minute, cmd.label)
+                Timing.record("app_dispatch", start)
+                say(msg)
+            }
+            is DeviceCommand.SetTimer -> {
+                val start = Timing.mark()
+                val msg = device.setTimer(cmd.seconds, cmd.label)
+                Timing.record("app_dispatch", start)
+                say(msg)
+            }
             is DeviceCommand.Call -> {
                 pending = Pending.Call(cmd.name, cmd.name, direct = true)
                 say("Call ${cmd.name}? Say yes to call or no to cancel.")
@@ -515,6 +616,11 @@ class AssistantRouter(
                     }
                 }
             }
+            DeviceCommand.CheckBattery -> {
+                val info = phone()?.deviceInfo("battery").orEmpty()
+                say(info.ifBlank { "I can't read the battery level right now." })
+            }
+            is DeviceCommand.FindContact -> return handleFindContact(cmd.name)
             is DeviceCommand.Reply -> {
                 val latest = NotificationStore.latestMessage()
                 if (latest == null) {
@@ -557,6 +663,96 @@ class AssistantRouter(
             }
         }
         return true
+    }
+
+    // ---- contacts and WhatsApp ----
+
+    private suspend fun handleFindContact(query: String): Boolean {
+        when (val match = contacts.search(query)) {
+            ContactMatch.NoPermission -> say("Allow contacts permission in Aura settings so I can search contacts.")
+            ContactMatch.NotFound -> say("I couldn't find a contact named $query.")
+            is ContactMatch.Found -> say(ContactReply.spoken(query, match.contacts))
+        }
+        return true
+    }
+
+    private suspend fun handleWhatsApp(cmd: MessageCommand.WhatsApp): Boolean {
+        return when (val match = contacts.search(cmd.contact)) {
+            ContactMatch.NoPermission -> {
+                say("Allow contacts permission in Aura settings so I can open the WhatsApp chat.")
+                true
+            }
+            ContactMatch.NotFound -> {
+                say("I couldn't find a contact named ${cmd.contact}.")
+                true
+            }
+            is ContactMatch.Found -> {
+                if (match.contacts.size > 1) {
+                    pending = Pending.WhatsAppChoose(cmd.contact, cmd.text, match.contacts)
+                    say(ContactReply.spoken(cmd.contact, match.contacts))
+                    true
+                } else {
+                    startWhatsApp(match.contacts.first(), cmd.text)
+                }
+            }
+        }
+    }
+
+    private suspend fun startWhatsApp(contact: PhoneContact, text: String): Boolean {
+        val numbers = contact.numbers.filter { number -> number.any { it.isDigit() } }
+        val number = numbers.firstOrNull()
+        if (number == null) {
+            say("${contact.name} has no phone number saved.")
+            return true
+        }
+        val control = phone()
+        if (control == null) {
+            say("I can't open WhatsApp right now.")
+            return true
+        }
+        val prep = try {
+            control.prepareWhatsApp(number, text)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PhoneResult(false, "I couldn't type the WhatsApp message. Nothing was sent.")
+        }
+        if (!prep.ok) {
+            say(prep.message)
+            return true
+        }
+        val ending = number.filter { it.isDigit() }.takeLast(4)
+        pending = Pending.WhatsApp(contact, number, text)
+        val onNumber = if (ending.isNotEmpty()) " on number ending $ending" else ""
+        say("Your message to ${contact.name}$onNumber is: $text. Should I send it? Say yes or no.")
+        return true
+    }
+
+    private fun pickContact(contacts: List<PhoneContact>, latin: String): PhoneContact? {
+        val said = Words.of(latin).joinToString(" ")
+        if (said.isEmpty()) return null
+        val ordinal = when (said) {
+            "first", "one", "1", "first one" -> 0
+            "second", "two", "2", "second one" -> 1
+            "third", "3", "third one" -> 2
+            else -> -1
+        }
+        if (ordinal >= 0) return contacts.getOrNull(ordinal)
+        val digits = latin.filter { it.isDigit() }
+        if (digits.length >= 4) {
+            val tail = digits.takeLast(4)
+            val byNumber = contacts.filter { c ->
+                c.numbers.any { it.filter { ch -> ch.isDigit() }.endsWith(tail) }
+            }
+            if (byNumber.size == 1) return byNumber.first()
+        }
+        val words = Words.of(latin)
+        if (words.isEmpty()) return null
+        val matches = contacts.filter { c ->
+            val cw = Words.of(c.name)
+            cw == words || (words.isNotEmpty() && cw.containsAll(words))
+        }
+        return matches.singleOrNull()
     }
 
     // ---- date / calendar / weather / news / rates ----

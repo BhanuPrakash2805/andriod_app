@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.aura.ai.diag.Timing
 
 class WakeLoop(
     private val context: Context,
@@ -51,8 +52,8 @@ class WakeLoop(
         var inSpeech = false
         var speechFrames = 0
         var silenceSamples = 0
-        var lastModelLoad = 0L
-        var model = store.load()
+        // Keep the enrolled model in memory for the whole wake loop; no periodic reload.
+        val model = store.load()
 
         val rec = AudioInput.open()
         if (rec == null) {
@@ -67,11 +68,6 @@ class WakeLoop(
                 val n = rec.read(buffer, 0, buffer.size)
                 if (n <= 0) {
                     if (n < 0) break else continue
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastModelLoad > 30_000L) {
-                    model = store.load()
-                    lastModelLoad = now
                 }
                 val rms = Dsp.rms(buffer, 0, n)
                 val vad = Vad.analyze(buffer, 0, n, AudioInput.SAMPLE_RATE, floor.value)
@@ -105,12 +101,16 @@ class WakeLoop(
                         val pcm = ShortArray(segment.size)
                         for (i in segment.indices) pcm[i] = segment[i]
                         val frames = extractor.frames(pcm, maxFrames = 100)
-                        val m = model ?: store.load().also { model = it; lastModelLoad = now }
+                        val m = model
                         if (m != null && speechFrames >= 4 && frames.size >= 5) {
+                            val wakeStart = Timing.mark()
                             val wake = VoiceMath.wakeDistance(frames, m) <= VoiceMath.WAKE_DTW_THRESHOLD
+                            Timing.record("wake_detect", wakeStart)
                             if (wake) {
                                 // Speaker gate is independent of phrase matching.
+                                val verifyStart = Timing.mark()
                                 val owner = VoiceMath.similarity(frames, m) >= m.threshold - 0.05
+                                Timing.record("speaker_verify", verifyStart)
                                 val detected = owner
                                 main.post { if (running) onWake(detected) }
                             }

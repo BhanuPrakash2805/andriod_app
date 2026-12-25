@@ -157,37 +157,15 @@ class DeviceActions(private val context: Context) {
 
     // ---- contacts / calls / SMS ----
 
-    suspend fun lookupContact(name: String): Pair<String, String>? = withContext(Dispatchers.IO) {
-        if (!granted(Manifest.permission.READ_CONTACTS)) return@withContext null
-        val wanted = Words.of(name)
-        if (wanted.isEmpty()) return@withContext null
-        var best: Pair<String, String>? = null
-        var bestScore = 0.0
-        try {
-            val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-            val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
-            context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
-                var rows = 0
-                while (c.moveToNext() && rows < 1500) {
-                    rows++
-                    val display = c.getString(0)?.trim().orEmpty()
-                    val number = c.getString(1)?.trim().orEmpty()
-                    if (display.isEmpty() || number.isEmpty()) continue
-                    val words = Words.of(display)
-                    val exact = words == wanted
-                    val contains = words.containsAll(wanted)
-                    val total = words.size.toDouble().coerceAtLeast(1.0)
-                    val score = if (exact) 3.0 else if (contains) 1.5 + wanted.size / total else 0.0
-                    if (score > bestScore) {
-                        bestScore = score
-                        best = display to number
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            return@withContext null
+    suspend fun lookupContact(name: String): Pair<String, String>? {
+        val store = ContactStore(context)
+        val match = store.search(name)
+        if (match is ContactMatch.Found) {
+            val first = match.contacts.firstOrNull() ?: return null
+            val num = first.numbers.firstOrNull { n -> n.any { it.isDigit() } } ?: return null
+            return first.name to num
         }
-        best
+        return null
     }
 
     fun callNumber(number: String, label: String, direct: Boolean): String {

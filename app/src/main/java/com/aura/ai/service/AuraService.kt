@@ -22,9 +22,11 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
+import com.aura.ai.BuildConfig
 import com.aura.ai.R
 import com.aura.ai.agent.AgentStatus
 import com.aura.ai.agent.AppMatch
@@ -39,9 +41,12 @@ import com.aura.ai.data.CommandHistory
 import com.aura.ai.data.ProviderKind
 import com.aura.ai.data.SecretStore
 import com.aura.ai.data.UsageStore
+import com.aura.ai.diag.Timing
 import com.aura.ai.model.BackedUpPlanner
 import com.aura.ai.model.ProviderPlanner
 import com.aura.ai.phone.AccessibilityPhone
+import com.aura.ai.phone.AppCatalog
+import com.aura.ai.phone.ContactStore
 import com.aura.ai.phone.PaymentApps
 import com.aura.ai.phone.PaymentPolicy
 import com.aura.ai.speech.SpeechListener
@@ -99,12 +104,59 @@ class AuraService : AccessibilityService() {
     private var activeProvider: AIProvider? = null
     private var wakeLoop: WakeLoop? = null
     private var headset: HeadsetButton? = null
-    private var idleSpeaker: Speaker? = null
+    private var warmTts: Speaker? = null
     private var wakeForeground = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val shutdownIdle = Runnable {
-        idleSpeaker?.shutdown()
-        idleSpeaker = null
+    private var catalogReceiver: BroadcastReceiver? = null
+
+    /** One warm TTS engine for sessions and reminders; avoids rebuilding it every session. */
+    private fun voiceEngine(
+        language: String,
+        rate: Float,
+        onSpeaking: (String?) -> Unit,
+        onVoices: (Boolean) -> Unit = {},
+    ): Speaker {
+        val existing = warmTts
+        if (existing != null) {
+            existing.configure(language, rate, onSpeaking, onVoices)
+            return existing
+        }
+        val created = Speaker(this, language, rate, onSpeaking, onVoices)
+        warmTts = created
+        return created
+    }
+
+    private fun preloadCaches() {
+        Thread({
+            runCatching { AppCatalog.load(this) }
+            runCatching { ContactStore(this).preload() }
+        }, "aura-preload").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun registerCatalogReceiver() {
+        if (catalogReceiver != null) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                AppCatalog.invalidate()
+                ContactStore.invalidateCache()
+            }
+        }
+        try {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            catalogReceiver = receiver
+        } catch (e: Exception) {
+            // The catalogue still loads on demand if the receiver cannot be registered.
+        }
     }
 
     private val actionReceiver = object : BroadcastReceiver() {
@@ -122,6 +174,14 @@ class AuraService : AccessibilityService() {
         payments = PaymentApps.policy(this)
         instance = this
         SessionBus.serviceConnected.value = true
+        Timing.clock = { SystemClock.elapsedRealtimeNanos() }
+        Timing.sink = { stage, ms ->
+            val line = Timing.format(stage, ms)
+            SessionBus.add(line)
+            Log.i("AuraTiming", line)
+        }
+        preloadCaches()
+        registerCatalogReceiver()
         ContextCompat.registerReceiver(
             this, actionReceiver, IntentFilter().apply {
                 addAction(ACTION_STOP)
@@ -183,17 +243,74 @@ class AuraService : AccessibilityService() {
         headset = null
         visionManager?.shutdown()
         visionManager = null
-        idleSpeaker?.shutdown()
-        idleSpeaker = null
+        warmTts?.shutdown()
+        warmTts = null
+        Timing.sink = null
         mainHandler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(actionReceiver)
         } catch (e: IllegalArgumentException) {
             // It was never registered.
         }
+        catalogReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: IllegalArgumentException) {
+                // It was never registered.
+            }
+        }
+        catalogReceiver = null
         instance = null
         SessionBus.serviceConnected.value = false
         super.onDestroy()
+    }
+
+    /** Debug builds only: runs one command through the same router and accessibility phone. */
+    fun debugRun(text: String) {
+        if (!BuildConfig.DEBUG || text.isBlank()) return
+        val hands = phone ?: AccessibilityPhone(this, payments, ::stopSession, ::turnOffAccess).also { phone = it }
+        val settings = AppSettings(this)
+        val commandRouter = router ?: AssistantRouter(
+            context = this,
+            settings = settings,
+            secrets = SecretStore(this),
+            phone = { phone },
+            provider = { activeProvider },
+            vision = { visionManager },
+            answer = { reply ->
+                SessionBus.reply.value = reply
+                SessionBus.add("Answer: ${reply.take(300)}")
+            },
+            log = { SessionBus.add(it) },
+            onStep = { what, detail -> SessionBus.step(what, detail) },
+            stopSpeaking = { },
+        ).also { router = it }
+        val sessionScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { scope = it }
+        sessionScope.launch {
+            val start = Timing.mark()
+            val handled = try {
+                if (text == "__clear_whatsapp_draft") hands.debugClearWhatsAppDraft()
+                else commandRouter.handle(text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SessionBus.add("Command error: ${e.message}")
+                false
+            }
+            Timing.record("local_route", start)
+            val reply = commandRouter.lastAnswer
+            val replyKind = when {
+                reply.startsWith("I couldn't find") -> "not_found"
+                reply.startsWith("I found") -> "multiple_matches"
+                reply.startsWith("Allow contacts") -> "no_permission"
+                reply.contains("Number ending") || reply.contains("numbers: ending") ||
+                    reply.contains("no phone number") -> "single_match"
+                reply.contains("cancelled") -> "cancelled"
+                reply.isBlank() -> "none"
+                else -> "other"
+            }
+            Log.i("AuraDebug", "command done handled=$handled reply_kind=$replyKind package=${rootInActiveWindow?.packageName?.toString().orEmpty()}")
+        }
     }
 
     // ---- wake word ----
@@ -288,7 +405,7 @@ class AuraService : AccessibilityService() {
         val usage = UsageStore(this)
 
         stopWakeLoopOnly()
-        idleSpeaker?.quiet()
+        warmTts?.quiet()
 
         val hands = AccessibilityPhone(this, payments, ::stopSession, ::turnOffAccess)
         startForegroundNotice(settings)
@@ -323,8 +440,8 @@ class AuraService : AccessibilityService() {
 
         // Session clock: speech, each task step and each finished reply count as activity.
         val activity = SessionActivity(SystemClock.elapsedRealtime())
-        val voice = Speaker(
-            this, settings.language, settings.speechRate,
+        val voice = voiceEngine(
+            settings.language, settings.speechRate,
             onSpeaking = { text ->
                 speech?.speaking = text
                 if (text == null) {
@@ -440,6 +557,7 @@ class AuraService : AccessibilityService() {
                     agent.onHeard("", final = true, alsoHeard = also)
                 } else {
                     sessionScope.launch {
+                        val routeStart = Timing.mark()
                         val handled = try {
                             commandRouter.handle(clean, also)
                         } catch (e: CancellationException) {
@@ -448,6 +566,7 @@ class AuraService : AccessibilityService() {
                             SessionBus.add("Command error: ${e.message}")
                             false
                         }
+                        Timing.record("local_route", routeStart)
                         if (handled) {
                             activity.touch(SystemClock.elapsedRealtime())
                             speech?.ensureListening()
@@ -482,7 +601,7 @@ class AuraService : AccessibilityService() {
         speech = listener
         sessionScope.launch {
             knownApps = hands.installedApps()
-            listener.bias = Hearing.biasing(knownApps)
+            listener.bias = withContext(Dispatchers.Default) { Hearing.biasing(knownApps) }
         }
 
         sessionScope.launch {
@@ -564,7 +683,9 @@ class AuraService : AccessibilityService() {
         overlay?.updateReply(t)
         overlay?.update(AgentStatus(Phase.ACTING, "Answer", t.take(140)))
         SessionBus.step("Answered", t.take(160))
+        val ttsStart = Timing.mark()
         speaker?.say(t)
+        Timing.record("tts_dispatch", ttsStart)
     }
 
     private fun setCameraActive(active: Boolean) {
@@ -615,12 +736,8 @@ class AuraService : AccessibilityService() {
             SessionBus.reply.value = t
             SessionBus.add("Spoken: ${t.take(250)}")
             val settings = AppSettings(this)
-            val sp = idleSpeaker ?: Speaker(this, settings.language, settings.speechRate, onSpeaking = { }, onVoices = {}).also {
-                idleSpeaker = it
-            }
+            val sp = voiceEngine(settings.language, settings.speechRate, onSpeaking = { }, onVoices = {})
             sp.say(t)
-            mainHandler.removeCallbacks(shutdownIdle)
-            mainHandler.postDelayed(shutdownIdle, 60_000)
         }
     }
 
@@ -652,7 +769,7 @@ class AuraService : AccessibilityService() {
         router = null
         speech?.stop()
         speech = null
-        speaker?.shutdown()
+        speaker?.detach()
         speaker = null
         pilot?.shutdown()
         pilot = null

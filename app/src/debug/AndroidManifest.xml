@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-only entry point for ADB device tests. Not part of the release APK. -->
+        <receiver
+            android:name=".diag.DebugCommandReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.aura.ai.DEBUG_COMMAND" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

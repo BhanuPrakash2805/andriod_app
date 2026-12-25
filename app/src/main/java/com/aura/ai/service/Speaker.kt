@@ -18,14 +18,47 @@ import java.util.Locale
  */
 class Speaker(
     context: Context,
-    private val language: String,
+    initialLanguage: String,
     /** Speech speed chosen in Settings. */
-    private val speechRate: Float = 1.1f,
+    initialRate: Float = 1.1f,
     /** What is being said now, or null once it has finished. */
-    private val onSpeaking: (String?) -> Unit,
+    speaking: (String?) -> Unit,
     /** Called once the voices are known: whether the phone can speak Telugu. */
-    private val onVoices: (teluguVoice: Boolean) -> Unit = {},
+    voices: (teluguVoice: Boolean) -> Unit = {},
 ) {
+    private var language: String = initialLanguage
+    private var speechRate: Float = initialRate
+    private var onSpeaking: (String?) -> Unit = speaking
+    private var onVoices: (teluguVoice: Boolean) -> Unit = voices
+
+    /** Reuses the warm TTS engine for a new session with its callbacks and speech settings. */
+    fun configure(
+        language: String,
+        speechRate: Float,
+        onSpeaking: (String?) -> Unit,
+        onVoices: (teluguVoice: Boolean) -> Unit = {},
+    ) {
+        this.language = language
+        this.speechRate = speechRate
+        this.onSpeaking = onSpeaking
+        this.onVoices = onVoices
+        main.post {
+            if (ready) {
+                val wanted = Locale.forLanguageTag(SpeechLanguage.englishVoice(language))
+                english = if (tts.isLanguageAvailable(wanted) >= TextToSpeech.LANG_AVAILABLE) wanted else Locale.getDefault()
+                spokenIn = null
+                runCatching { tts.setSpeechRate(speechRate) }
+                onVoices(telugu != null)
+            }
+        }
+    }
+
+    /** Detaches session callbacks while the shared engine stays warm. */
+    fun detach() {
+        onSpeaking = {}
+        onVoices = {}
+        if (ready) runCatching { tts.stop() }
+    }
     private var english: Locale = Locale.getDefault()
     private var telugu: Locale? = null
     private var spokenIn: Locale? = null
@@ -40,7 +73,7 @@ class Speaker(
         main.post {
             ready = status == TextToSpeech.SUCCESS
             if (ready) {
-                val wanted = Locale.forLanguageTag(SpeechLanguage.englishVoice(language))
+                val wanted = Locale.forLanguageTag(SpeechLanguage.englishVoice(this@Speaker.language))
                 english = if (tts.isLanguageAvailable(wanted) >= TextToSpeech.LANG_AVAILABLE) wanted else Locale.getDefault()
                 val te = Locale.forLanguageTag(SpeechLanguage.TELUGU)
                 telugu = te.takeIf { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }

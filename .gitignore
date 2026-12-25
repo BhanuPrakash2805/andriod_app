@@ -8,6 +8,7 @@ local.properties
 .toolchain/
 .freebuff/
 reference/
+device-logs/
 *.jks
 *.keystore
 *.env

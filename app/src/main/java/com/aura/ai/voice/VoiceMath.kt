@@ -39,8 +39,11 @@ object VoiceMath {
         return out
     }
 
+    /** Shared stateless MFCC extractor to avoid rebuilding mel filterbanks and DCT tables per check. */
+    private val defaultExtractor: MfccExtractor by lazy { MfccExtractor() }
+
     /** Picks the frames that pass the human-speech gate, so silence/noise does not train the voice. */
-    fun speechFrames(pcm: ShortArray, extractor: MfccExtractor = MfccExtractor()): List<DoubleArray> {
+    fun speechFrames(pcm: ShortArray, extractor: MfccExtractor = defaultExtractor): List<DoubleArray> {
         val frameLen = extractor.sampleRate * 25 / 1000
         val hop = extractor.sampleRate * 10 / 1000
         val floor = NoiseFloor(0.002)
@@ -119,13 +122,26 @@ object VoiceMath {
         return path / (n + m) + epsilon
     }
 
-    /** Distance to the closest enrolled wake-phrase template. */
+    /**
+     * Distance to the closest enrolled wake-phrase template. The whole segment is tried
+     * first; if the user said "Hey Aura, open YouTube" in one breath, the wake phrase is
+     * matched inside the leading window so the extra command tail does not hide it.
+     */
     fun wakeDistance(frames: List<DoubleArray>, model: VoiceModel): Double {
         if (frames.size < 4 || model.templates.isEmpty()) return 1.0
         var best = 1.0
         for (t in model.templates) {
             val d = dtwDistance(frames, t)
             if (d < best) best = d
+            if (frames.size > t.size + 2 && t.size >= 5) {
+                // Only the leading windows: the wake phrase comes before the command.
+                val maxStart = min(frames.size - t.size, t.size / 2)
+                for (start in 1..maxStart) {
+                    val window = frames.subList(start, start + t.size)
+                    val w = dtwDistance(window, t)
+                    if (w < best) best = w
+                }
+            }
         }
         return best
     }

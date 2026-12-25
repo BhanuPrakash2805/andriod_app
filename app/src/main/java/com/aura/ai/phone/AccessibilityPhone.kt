@@ -16,11 +16,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.aura.ai.agent.AppMatch
 import com.aura.ai.agent.Guard
+import com.aura.ai.assistant.OutgoingState
+import com.aura.ai.assistant.WhatsAppRules
+import com.aura.ai.diag.Timing
 import com.aura.ai.model.Dir
 import com.aura.ai.model.Move
 import com.aura.ai.model.Screen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -42,7 +47,7 @@ class AccessibilityPhone(
 
     private fun appPackages() = service.windows
         .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-        .map { it.root?.packageName?.toString() }
+        .mapNotNull { it.root?.packageName?.toString()?.takeIf { pkg -> pkg.isNotBlank() } }
 
     private fun stopForPayment(protectedApp: Boolean = false): Nothing {
         if (!invalid) {
@@ -54,7 +59,7 @@ class AccessibilityPhone(
 
     private fun checkWindows() {
         val active = frontPackage()
-        val apps = appPackages()
+        val apps = (appPackages() + active).filter { it.isNotBlank() }.distinct()
         if (invalid || payments.protects(active) || apps.any(payments::protects)) stopForPayment(protectedApp = true)
         if (!payments.permits(active, apps)) {
             throw PhoneException("Cannot verify the active app")
@@ -75,13 +80,18 @@ class AccessibilityPhone(
     @Volatile
     private var lastEventAt = 0L
     private var lastShotAt = 0L
-    private var apps: List<Pair<String, String>>? = null
     private val readings = LinkedHashMap<Long, Reading>()
+    /** Wakes event-driven waits as soon as the screen changes. */
+    private val events = Channel<Unit>(Channel.CONFLATED)
 
     /** Called by the service for every accessibility event, so [waitQuiet] knows when the screen settles. */
     fun noteEvent() {
         lastEventAt = SystemClock.elapsedRealtime()
+        events.trySend(Unit)
     }
+
+    private suspend fun awaitEvent(ms: Long): Boolean =
+        withTimeoutOrNull(ms) { events.receive() } != null
 
     private fun bounds(): Rect = Rect(service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds)
 
@@ -378,28 +388,39 @@ class AccessibilityPhone(
 
     private fun looksLikeSend(n: AccessibilityNodeInfo): Boolean {
         if (n.isEditable) return false
-        fun norm(s: CharSequence?) = s?.toString().orEmpty().trim().lowercase().replace(Regex("\\s+"), " ")
-        if (norm(n.contentDescription) in sendLabels || norm(n.text) in sendLabels) return true
-        val id = n.viewIdResourceName?.substringAfter(":id/")?.lowercase().orEmpty()
-        return id == "send" || id == "sendbutton" || id == "send_btn" || id == "send_btn_view" || id == "sendbtn"
+        val id = n.viewIdResourceName.orEmpty()
+        val desc = n.contentDescription?.toString().orEmpty()
+        val label = n.text?.toString().orEmpty()
+        if (WhatsAppRules.isVoiceButton(id, desc, label)) return false
+        fun norm(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")
+        if (norm(desc) in sendLabels || norm(label) in sendLabels) return true
+        val shortId = id.substringAfter(":id/").lowercase()
+        return shortId == "send" || shortId == "sendbutton" || shortId == "send_btn" || shortId == "send_btn_view" || shortId == "sendbtn"
     }
 
     /** The app's own Send button in front (WhatsApp and other chat apps), when there is one. */
-    private fun findSendButton(): AccessibilityNodeInfo? {
+    private fun findSendButton(requiredPkgPrefix: String? = null): AccessibilityNodeInfo? {
         val root = service.rootInActiveWindow ?: return null
+        val rootPkg = root.packageName?.toString().orEmpty()
+        if (requiredPkgPrefix != null && !rootPkg.startsWith(requiredPkgPrefix)) return null
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var seen = 0
         while (queue.isNotEmpty() && seen++ < 500) {
             val n = queue.removeFirst()
             if (n.isVisibleToUser && n.isEnabled && looksLikeSend(n)) {
+                val nodePkg = n.packageName?.toString().orEmpty()
+                if (requiredPkgPrefix != null && !nodePkg.startsWith(requiredPkgPrefix)) {
+                    for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+                    continue
+                }
                 var t: AccessibilityNodeInfo? = n
                 var up = 0
                 while (t != null && up < 4 && !t.isClickable) {
                     t = t.parent
                     up++
                 }
-                if (t != null) return n
+                if (t != null && t.isVisibleToUser && t.isEnabled) return n
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
         }
@@ -436,30 +457,18 @@ class AccessibilityPhone(
 
     // ---- apps ----
 
-    private fun installed(): List<Pair<String, String>> {
-        apps?.let { return it }
-        val pm = service.packageManager
-        val list = pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PackageManager.MATCH_ALL
-        ).map { it.loadLabel(pm).toString() to it.activityInfo.packageName }.distinctBy { it.second }
-        apps = list
-        return list
+    private suspend fun installedAppsNow(): List<AppMatch.App> {
+        AppCatalog.peek()?.let { return it }
+        return withContext(Dispatchers.IO) { AppCatalog.load(service) }
     }
 
-    override suspend fun appNames(): List<String> = installed().map { it.first }
+    override suspend fun appNames(): List<String> = installedAppsNow().map { it.label }
 
-    override suspend fun installedApps(): List<AppMatch.App> = installed().map { AppMatch.App(it.first, it.second) }
-
-    private fun match(name: String): AppMatch.Result =
-        AppMatch.find(name, installed().map { AppMatch.App(it.first, it.second) })
+    override suspend fun installedApps(): List<AppMatch.App> = installedAppsNow()
 
     /** The package for an app name the user said, allowing for speech getting it slightly wrong. */
-    private fun resolve(name: String): String {
-        var result = match(name)
-        if (result == AppMatch.Result.None) {
-            apps = null
-            result = match(name)
-        }
+    private suspend fun resolve(name: String): String {
+        val result = AppMatch.find(name, installedAppsNow())
         return when (result) {
             is AppMatch.Result.Found -> result.app.pkg
             is AppMatch.Result.Unsure -> throw PhoneException(
@@ -467,6 +476,23 @@ class AccessibilityPhone(
             )
             AppMatch.Result.None -> throw PhoneException("No app called \"$name\" is installed. Ask the user which app they mean")
         }
+    }
+
+    /** Local fast open: resolve from the cached catalogue, start the launch intent, no screen capture. */
+    override suspend fun launchApp(name: String): String {
+        val apps = AppCatalog.peek() ?: installedAppsNow()
+        val app = when (val result = AppMatch.find(name, apps)) {
+            is AppMatch.Result.Found -> result.app
+            is AppMatch.Result.Unsure -> throw PhoneException(
+                "\"$name\" could be " + result.choices.joinToString(" or ") { it.label } + ". Which one do you mean?"
+            )
+            AppMatch.Result.None -> throw PhoneException("No app called \"$name\" is installed.")
+        }
+        checkPackage(app.pkg)
+        val start = Timing.mark()
+        startApp(app.pkg, app.label, beside = false)
+        Timing.record("app_dispatch", start)
+        return "Opened ${app.label}."
     }
 
     /** Opens an app straight on its search results, for apps whose search can be opened by a link. */
@@ -569,7 +595,18 @@ class AccessibilityPhone(
         val pkg = resolve(name)
         checkPackage(pkg)
         startApp(pkg, name, beside)
-        if (waitFor(4000) { SplitState.shows(windowsNow(), pkg) }) delay(120)
+        // Wake on window events instead of polling and a fixed delay after launch.
+        awaitWindow(pkg, 4000)
+    }
+
+    private suspend fun awaitWindow(pkg: String, ms: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + ms
+        while (true) {
+            if (SplitState.shows(windowsNow(), pkg)) return true
+            val left = deadline - SystemClock.elapsedRealtime()
+            if (left <= 0) return false
+            awaitEvent(minOf(left, 250L))
+        }
     }
 
     private fun frontPackage(): String = service.rootInActiveWindow?.packageName?.toString().orEmpty()
@@ -616,6 +653,221 @@ class AccessibilityPhone(
             "${pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0))} ($pkg)"
         } catch (e: PackageManager.NameNotFoundException) {
             pkg
+        }
+    }
+
+    // ---- WhatsApp deterministic composer flow ----
+
+    private suspend fun whatsAppPackage(): String? {
+        val apps = AppCatalog.peek() ?: withContext(Dispatchers.IO) { AppCatalog.load(service) }
+        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            if (apps.any { it.pkg == pkg }) return pkg
+        }
+        val pm = service.packageManager
+        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            try {
+                pm.getPackageInfo(pkg, 0)
+                if (pm.getLaunchIntentForPackage(pkg) != null) return pkg
+            } catch (e: Exception) {
+                // Not installed.
+            }
+        }
+        return null
+    }
+
+    private fun composerText(node: AccessibilityNodeInfo?): String? {
+        if (node == null) return null
+        if (!node.refresh()) return null
+        if (node.isShowingHintText) return ""
+        return node.text?.toString()
+    }
+
+    private fun isEditableNode(node: AccessibilityNodeInfo): Boolean =
+        node.isEditable || node.className?.toString().orEmpty().contains("EditText")
+
+    /** Finds the WhatsApp message box in the active chat window, if it is ready. */
+    private fun composerNode(): AccessibilityNodeInfo? {
+        val root = service.rootInActiveWindow ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (!pkg.startsWith("com.whatsapp")) return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 800) {
+            val n = queue.removeFirst()
+            if (n.isVisibleToUser && n.isEnabled) {
+                val editable = isEditableNode(n)
+                val id = n.viewIdResourceName.orEmpty()
+                val hint = n.hintText?.toString().orEmpty()
+                val desc = n.contentDescription?.toString().orEmpty()
+                if (WhatsAppRules.isComposerNode(editable, id, hint, desc, pkg)) return n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return null
+    }
+
+    /** Event-driven wait for the composer: wakes on accessibility events, with a timeout. */
+    private suspend fun awaitComposer(ms: Long): AccessibilityNodeInfo? {
+        val deadline = SystemClock.elapsedRealtime() + ms
+        while (true) {
+            composerNode()?.let { return it }
+            val left = deadline - SystemClock.elapsedRealtime()
+            if (left <= 0) return null
+            awaitEvent(minOf(left, 250L))
+        }
+    }
+
+    private suspend fun awaitComposerText(expected: String, ms: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + ms
+        while (true) {
+            val focused = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            val node = if (focused != null && focused.packageName?.toString().orEmpty().startsWith("com.whatsapp")) focused else composerNode()
+            if (WhatsAppRules.textMatches(composerText(node), expected)) return true
+            val left = deadline - SystemClock.elapsedRealtime()
+            if (left <= 0) return false
+            awaitEvent(minOf(left, 200L))
+        }
+    }
+
+    private suspend fun insertComposerText(field: AccessibilityNodeInfo, text: String): Boolean {
+        var target: AccessibilityNodeInfo? = field
+        repeat(3) { attempt ->
+            if (attempt > 0) {
+                awaitEvent(120)
+                target = awaitComposer(900)
+            }
+            val node = target ?: return false
+            checkNode(node)
+            if (node.isPassword) return false
+            if (!node.refresh() || !node.isEnabled || !isEditableNode(node)) return@repeat
+            if (WhatsAppRules.textMatches(composerText(node), text)) return true
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (attempt >= 1 && !node.isFocused) {
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                awaitEvent(120)
+                if (!node.refresh()) return@repeat
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (ok) {
+                awaitEvent(120)
+                return true
+            }
+        }
+        return false
+    }
+
+    override suspend fun prepareWhatsApp(number: String, text: String): PhoneResult {
+        val pkg = withContext(Dispatchers.IO) { whatsAppPackage() }
+            ?: return PhoneResult(false, "WhatsApp is not installed.")
+        checkPackage(pkg)
+        val region = service.resources.configuration.locales[0]?.country.orEmpty()
+        val uri = Uri.parse(WhatsAppRules.chatUri(number, region))
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+            .setPackage(pkg)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val start = Timing.mark()
+        try {
+            checkWindows()
+            service.startActivity(intent)
+        } catch (e: Exception) {
+            return PhoneResult(false, "WhatsApp did not open. I did not type or send anything.")
+        }
+        Timing.record("wa_chat_dispatch", start)
+
+        val composerWait = Timing.mark()
+        val composer = awaitComposer(COMPOSER_TIMEOUT_MS)
+            ?: return PhoneResult(false, "I opened WhatsApp, but I could not find the message box. Nothing was sent.")
+        Timing.record("wa_composer_ready", composerWait)
+
+        val insertStart = Timing.mark()
+        if (!insertComposerText(composer, text)) {
+            return PhoneResult(false, "WhatsApp did not accept the message text. Nothing was sent. Please type it yourself.")
+        }
+        Timing.record("wa_text_inserted", insertStart)
+
+        val verifyStart = Timing.mark()
+        val verified = awaitComposerText(text, VERIFY_TEXT_MS)
+        Timing.record("wa_text_verified", verifyStart)
+        if (!verified) {
+            return PhoneResult(false, "I could not confirm the message text in WhatsApp. Nothing was sent. Please check the chat box yourself.")
+        }
+        return PhoneResult(true, "Message typed and verified.")
+    }
+
+    private fun outgoingBubbles(expected: String): List<String> {
+        val root = service.rootInActiveWindow ?: return emptyList()
+        val out = ArrayList<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 800) {
+            val n = queue.removeFirst()
+            if (n.isVisibleToUser) {
+                val cls = n.className?.toString().orEmpty()
+                val editable = n.isEditable || cls.contains("EditText")
+                val value = n.text?.toString()
+                if (!editable && value == expected) out.add(value)
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return out
+    }
+
+    private suspend fun awaitOutgoing(expected: String, bubblesBefore: Int, ms: Long): OutgoingState {
+        val deadline = SystemClock.elapsedRealtime() + ms
+        while (true) {
+            val composerAfter = composerText(composerNode())
+            val state = WhatsAppRules.outgoingStateAfterSend(
+                composerAfter,
+                bubblesBefore,
+                outgoingBubbles(expected).size,
+            )
+            if (state == OutgoingState.CONFIRMED) return state
+            val left = deadline - SystemClock.elapsedRealtime()
+            if (left <= 0) return state
+            awaitEvent(minOf(left, 200L))
+        }
+    }
+
+    /** Debug builds only: clears a test draft left in the WhatsApp chat box. */
+    suspend fun debugClearWhatsAppDraft(): Boolean {
+        val field = awaitComposer(1000) ?: return false
+        checkNode(field)
+        if (!field.refresh() || !field.isEnabled) return false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        }
+        return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    override suspend fun sendWhatsApp(number: String, text: String): PhoneResult {
+        val field = awaitComposer(800)
+            ?: return PhoneResult(false, "I could not find the WhatsApp chat box. Nothing was sent.")
+        checkNode(field)
+        if (!WhatsAppRules.textMatches(composerText(field), text)) {
+            return PhoneResult(false, "The message text is no longer in the WhatsApp chat box. Nothing was sent.")
+        }
+        val send = findSendButton("com.whatsapp")
+            ?: return PhoneResult(false, "I could not find the Send button. The message is still in the chat box as a draft. Please send it yourself.")
+        val bubblesBefore = outgoingBubbles(text).size
+        val sendStart = Timing.mark()
+        if (!clickNode(send)) {
+            return PhoneResult(false, "I could not press Send. The message is still in the chat box as a draft. Please send it yourself.")
+        }
+        Timing.record("wa_send_dispatch", sendStart)
+        val verifyStart = Timing.mark()
+        val state = awaitOutgoing(text, bubblesBefore, SEND_VERIFY_MS)
+        Timing.record("wa_send_verified", verifyStart)
+        return when (state) {
+            OutgoingState.CONFIRMED -> PhoneResult(true, "Message sent and confirmed in the chat.")
+            OutgoingState.STILL_IN_COMPOSER ->
+                PhoneResult(false, "The message is still in the chat box and was not sent. Please send it yourself.")
+            OutgoingState.UNKNOWN ->
+                PhoneResult(false, "I pressed Send, but I could not confirm the message in the chat. Please check WhatsApp.")
         }
     }
 
@@ -686,5 +938,8 @@ class AccessibilityPhone(
         const val QUIET_MAX_MS = 450L
         const val ROOT_TRIES = 15
         const val ROOT_RETRY_MS = 100L
+        const val COMPOSER_TIMEOUT_MS = 6000L
+        const val VERIFY_TEXT_MS = 900L
+        const val SEND_VERIFY_MS = 2500L
     }
 }

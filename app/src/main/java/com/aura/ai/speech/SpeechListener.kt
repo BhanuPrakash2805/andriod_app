@@ -11,6 +11,7 @@ import android.speech.SpeechRecognizer
 import com.aura.ai.agent.LanguageGuess
 import com.aura.ai.agent.ListenMode
 import com.aura.ai.agent.SpeechLanguage
+import com.aura.ai.diag.Timing
 
 /**
  * Listens continuously with Android's own speech recognizer. Each sentence arrives as a stream
@@ -193,6 +194,7 @@ class SpeechListener(
 
     private var heardInSentence = false
     private var lastVoiceAt = 0L
+    private var speechStartNanos = 0L
     private var mode = ListenMode.Mode.ONLINE
     private var offlineSince = 0L
     /** False once the offline recognizer turned out to lack the language. */
@@ -356,7 +358,12 @@ class SpeechListener(
     private fun listener(id: Long) = object : RecognitionListener {
         private fun current() = running && id == generation
         override fun onReadyForSpeech(params: Bundle?) = Unit
-        override fun onBeginningOfSpeech() { if (current()) voice() }
+        override fun onBeginningOfSpeech() {
+            if (current()) {
+                speechStartNanos = Timing.mark()
+                voice()
+            }
+        }
 
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
@@ -381,6 +388,10 @@ class SpeechListener(
 
         override fun onResults(results: Bundle?) {
             if (!current() || unreadInput()) return
+            if (speechStartNanos > 0L) {
+                Timing.record("speech_recognition", speechStartNanos)
+                speechStartNanos = 0L
+            }
             listening = false
             finishInput()
             handler.removeCallbacks(endSentence)

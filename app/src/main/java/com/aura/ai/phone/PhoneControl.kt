@@ -7,6 +7,9 @@ import kotlinx.coroutines.delay
 
 class PhoneException(message: String) : Exception(message)
 
+/** Outcome of a local phone action, with a truthful spoken message. */
+data class PhoneResult(val ok: Boolean, val message: String)
+
 interface PhoneControl {
     suspend fun capture(includeImage: Boolean): Screen
     suspend fun perform(move: Move, screen: Screen)
@@ -26,6 +29,17 @@ interface PhoneControl {
     suspend fun closeFrontApp(selfPkg: String) {
         perform(Move.Home, capture(includeImage = false))
     }
+
+    /** Opens an installed app now and returns the spoken result. */
+    suspend fun launchApp(name: String): String = "I can't open apps right now."
+
+    /** Opens the WhatsApp chat and puts the exact text in the composer; never sends. */
+    suspend fun prepareWhatsApp(number: String, text: String): PhoneResult =
+        PhoneResult(false, "I can't type in WhatsApp right now.")
+
+    /** Sends only after the user confirmed, then verifies the outgoing message. */
+    suspend fun sendWhatsApp(number: String, text: String): PhoneResult =
+        PhoneResult(false, "I can't send WhatsApp messages right now.")
 
     /** A local device fact the assistant can say: battery, storage or device. */
     suspend fun deviceInfo(kind: String): String = ""
