@@ -216,6 +216,45 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("pill_y", -1)
         set(value) = prefs.edit().putInt("pill_y", value).apply()
 
+    // ---- v3: activation, voice verification, vision, briefing ----
+    /** Always-on offline wake phrase loop ("Hey Aura") while the app is allowed to listen. */
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean("wake_enabled", true)
+        set(value) = prefs.edit().putBoolean("wake_enabled", value).apply()
+
+    /** Verify the enrolled owner voice at the start of every session. */
+    var voiceVerification: Boolean
+        get() = prefs.getBoolean("voice_verify", true)
+        set(value) = prefs.edit().putBoolean("voice_verify", value).apply()
+
+    /** Explicit consent to send a still camera frame to the chosen cloud AI provider. Off by default. */
+    var cloudVisionConsent: Boolean
+        get() = prefs.getBoolean("cloud_vision", false)
+        set(value) = prefs.edit().putBoolean("cloud_vision", value).apply()
+
+    /** Experimental obstacle guidance mode is opt-in per session. */
+    var obstacleModeAllowed: Boolean
+        get() = prefs.getBoolean("obstacle_allowed", true)
+        set(value) = prefs.edit().putBoolean("obstacle_allowed", value).apply()
+
+    var dailyBriefingEnabled: Boolean
+        get() = prefs.getBoolean("briefing_enabled", false)
+        set(value) = prefs.edit().putBoolean("briefing_enabled", value).apply()
+
+    /** "HH:MM" 24-hour time for the daily briefing. */
+    var dailyBriefingTime: String
+        get() = prefs.getString("briefing_time", "08:00") ?: "08:00"
+        set(value) = prefs.edit().putString("briefing_time", value.trim()).apply()
+
+    /** Quiet hours for briefings and non-emergency announcements, "HH:MM". */
+    var quietStart: String
+        get() = prefs.getString("quiet_start", "22:00") ?: "22:00"
+        set(value) = prefs.edit().putString("quiet_start", value.trim()).apply()
+
+    var quietEnd: String
+        get() = prefs.getString("quiet_end", "07:00") ?: "07:00"
+        set(value) = prefs.edit().putString("quiet_end", value.trim()).apply()
+
     companion object {
         fun defaultModel(kindId: String): String = when (kindId) {
             ProviderKind.OPENAI.id -> AiModels.DEFAULT_OPENAI

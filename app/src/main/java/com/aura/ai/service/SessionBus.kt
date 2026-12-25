@@ -26,6 +26,8 @@ object SessionBus {
     val micActive = MutableStateFlow(false)
     /** True while a screenshot was attached to the current request. */
     val captureActive = MutableStateFlow(false)
+    /** True while the camera vision pipeline is active (camera indicator). */
+    val cameraActive = MutableStateFlow(false)
     val log = MutableStateFlow<List<String>>(emptyList())
     val timeline = MutableStateFlow<List<Pair<String, String>>>(emptyList())
 
@@ -46,6 +48,7 @@ object SessionBus {
         reply.value = ""
         paused.value = false
         captureActive.value = false
+        cameraActive.value = false
         timeline.value = emptyList()
     }
 }

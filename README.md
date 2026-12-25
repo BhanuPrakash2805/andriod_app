@@ -23,6 +23,12 @@ All builds and checksums: [Releases](https://github.com/BhanuPrakash2805/andriod
 
 ## What it can do
 
+* **Hands-free v3 assistant** (see `docs/V3_FEATURES.md`): "Hey Aura" wake phrase, headset
+  button start, noise rejection, per-session owner voice check, wake-free follow-ups, live
+  camera vision and OCR with active camera indicator, screen reading commands, daily weather /
+  news / rates / search, location and travel summaries, local phone controls, reminders and
+  daily briefing, notifications with approved message replies, encrypted personal memory and
+  emergency commands.
 * **Voice control** in English, Telugu, or both mixed. Partial and final transcripts, barge-in
   while Aura speaks, native echo cancellation on Android 13+, continuous listening or
   push-to-talk.
@@ -64,9 +70,15 @@ can be typed in Settings, and **Test connection** checks the key, endpoint and m
    * **Microphone**: allow.
    * **AI provider**: Local works at once. For OpenAI or Gemini, paste your key. Keys are
      encrypted with the Android Keystore and never logged.
+   * **Voice**: enroll your voice (owner reads 3 phrases in a quiet place). Wake phrase and
+     every session use this check. Delete or re-enroll it in Settings any time.
+   * Optional v3 permissions you want: camera, location, contacts, phone, SMS, calendar,
+     notification access, and battery optimisation exemption for the wake loop.
 3. Tap **Talk**. Aura listens; leave the app and speak. The floating pill shows what it hears
    and does; tap the pill to expand, drag to move, Stop to end.
 4. Long-press **Talk** to start a push-to-talk session instead.
+5. Turn on the **Hey Aura** wake phrase in Settings. A persistent notification shows when the
+   wake loop or camera is active.
 
 Details: `docs/BUILD.md`, `docs/PERMISSIONS.md`, `docs/PROVIDERS.md`, `docs/LOCAL_MODE.md`,
 `docs/TROUBLESHOOTING.md`.
@@ -84,6 +96,9 @@ The release APK uses the debug signing key unless `SIGNING_KEYSTORE_PATH`,
 
 ## Tests
 
+* **167 JVM unit tests** pass in the current source build, including new v3 tests for VAD /
+  noise rejection, wake phrase matching, vision position math and intent parsing. No real
+  phone or emulator test was run for v3.
 * All **17 original SpaceJump test classes** (Telugu, mixed language, hearing, quick commands,
   agent loop, echo, interrupt, guards, payment policy, split state, session activity, …).
 * New tests: OpenAI-compatible and Gemini providers against a local MockWebServer (streaming,
@@ -94,6 +109,15 @@ The release APK uses the debug signing key unless `SIGNING_KEYSTORE_PATH`,
 
 ## Limitations (honest list)
 
+* Wake-word, noise rejection and speaker verification are pure-Kotlin prototypes. They are not
+  trained neural models and cannot guarantee rejection of recordings, imitation, or all noisy
+  places.
+* On-device OCR supports Latin script only. Obstacle mode is experimental and does not replace
+  a white cane, guide dog or trained mobility support.
+* Live traffic, tolls and opening hours need an optional Google Maps key; without it Aura uses
+  OpenStreetMap/OSRM and says live traffic is not available.
+* Background microphone/camera start can be restricted by Android 15 and by phone makers.
+* Voice profile, memory and reminders are stored encrypted on the phone. No audio is saved.
 * Local mode has no built-in language model. It answers local intents and says so for the rest.
 * Offline speech recognition needs the phone's offline speech pack for the language.
 * Screens protected by `FLAG_SECURE` (banking, some video) cannot be read; Aura hands back to you.

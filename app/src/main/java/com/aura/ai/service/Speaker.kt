@@ -1,6 +1,7 @@
 package com.aura.ai.service
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -45,6 +46,15 @@ class Speaker(
                 telugu = te.takeIf { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
                 onVoices(telugu != null)
                 tts.setSpeechRate(speechRate)
+                // Speech usage routes naturally to a connected Bluetooth headset / speaker.
+                runCatching {
+                    tts.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                }
                 pending?.let { say(it) }
             }
             pending = null

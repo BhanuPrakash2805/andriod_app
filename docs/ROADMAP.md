@@ -16,3 +16,8 @@
 | 11 | Performance: local instant path, streaming, capped screenshots, cancellation, timing logs | Done (numbers measured on a real device are listed in `docs/PERFORMANCE.md` as manual steps, not invented) |
 | 12 | Tests: original 17 SpaceJump classes plus provider, local mode, safety, agent and crypto tests with mocked APIs | Done |
 | 13 | Debug and release APK, build/install/permissions/provider/local/troubleshooting guides | Done — device-level checks are listed as not run (no phone was attached) |
+| 14 | v3 audit and plan | Done — `docs/PHASE0_AUDIT_V3.md` |
+| 15 | v3 hands-free activation: "Hey Aura", headset button, VAD/noise rejection, per-session speaker check, enrollment | Completed in code and unit tests; thresholds need phone tests |
+| 16 | v3 camera vision and OCR, look-around, experimental obstacle mode, cloud vision consent | Completed in code; camera/ML Kit accuracy untested on device |
+| 17 | v3 screen narration, daily info, travel, phone controls, reminders/briefing, notification replies, memory, emergency | Completed in code; device paths untested |
+| 18 | v3 docs, unit tests (167 total), debug/release APKs | Build done; real-phone checklist in `docs/V3_FEATURES.md` not run |

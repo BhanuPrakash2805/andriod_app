@@ -12,6 +12,8 @@ data class Element(
     val editable: Boolean,
     val toggle: Boolean,
     val pkg: String = "",
+    /** Android accessibility heading flag (API 28+). Used by screen narration. */
+    val heading: Boolean = false,
 ) {
     val cx: Int get() = (left + right) / 2
     val cy: Int get() = (top + bottom) / 2

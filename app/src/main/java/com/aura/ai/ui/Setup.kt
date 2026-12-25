@@ -12,6 +12,7 @@ import com.aura.ai.data.AppSettings
 import com.aura.ai.data.ProviderKind
 import com.aura.ai.data.SecretStore
 import com.aura.ai.service.AuraService
+import com.aura.ai.voice.VoiceStore
 
 object Setup {
     fun accessibilityOn() = AuraService.instance != null
@@ -26,5 +27,6 @@ object Setup {
         if (!accessibilityOn()) add("turn on Accessibility")
         if (!micAllowed(context)) add("allow the microphone")
         if (!keySaved(secrets, settings)) add("add a ${settings.provider.label} API key, or choose Local")
+        if (settings.voiceVerification && !VoiceStore(context).hasProfile()) add("enroll your voice")
     }
 }

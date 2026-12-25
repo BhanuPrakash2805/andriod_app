@@ -137,6 +137,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        // Wake-word listening is allowed to start only while the app is foreground (Android 11+).
+        AuraService.instance?.syncWakeMode()
     }
 
     private fun toggleFromWidget() {

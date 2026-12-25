@@ -57,7 +57,7 @@ class ScreenReader(private val screen: Rect) {
             val name = nameOf(node, editable, toggle, control)
             val ref = node.viewIdResourceName?.substringAfter(":id/") ?: ""
             if ((control && (name.isNotEmpty() || ref.isNotEmpty())) || (!control && name.isNotEmpty())) {
-                val role = roleOf(cls, editable, toggle, control)
+                val role = if (!control && !editable && !toggle && node.isHeading) "heading" else roleOf(cls, editable, toggle, control)
                 if (!(role == "image" && insideControl) && found.none { it.name == name && it.left == box.left && it.top == box.top }) {
                     val id = found.size + 1
                     nodes[id] = node
@@ -65,7 +65,7 @@ class ScreenReader(private val screen: Rect) {
                         Element(
                             id = id, role = role, name = name, ref = ref,
                             left = box.left, top = box.top, right = box.right, bottom = box.bottom,
-                            editable = editable, toggle = toggle, pkg = pkg,
+                            editable = editable, toggle = toggle, pkg = pkg, heading = node.isHeading,
                         )
                     )
                     listedHere = control

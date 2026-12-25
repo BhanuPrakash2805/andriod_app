@@ -8,7 +8,9 @@ package com.aura.ai.ui
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -44,10 +46,19 @@ import com.aura.ai.data.SecretStore
 import com.aura.ai.data.UsageStore
 import com.aura.ai.phone.PaymentApps
 import com.aura.ai.phone.PaymentPolicy
+import com.aura.ai.assistant.DateTimeFacts
+import com.aura.ai.phone.DailyBriefing
+import com.aura.ai.phone.MemoryStore
+import com.aura.ai.phone.NotificationStore
+import com.aura.ai.phone.Reminders
 import com.aura.ai.service.AuraService
 import com.aura.ai.service.SessionBus
+import com.aura.ai.voice.VoiceEnrollment
+import com.aura.ai.voice.VoiceStore
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
@@ -60,11 +71,19 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var aiRows: LinearLayout
     private lateinit var voiceRows: LinearLayout
     private lateinit var automationRows: LinearLayout
+    private lateinit var visionRows: LinearLayout
+    private lateinit var assistantRows: LinearLayout
     private lateinit var interfaceRows: LinearLayout
     private lateinit var privacyRows: LinearLayout
     private lateinit var helpRows: LinearLayout
+    private lateinit var memory: MemoryStore
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { render() }
+    private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        render()
+        AuraService.instance?.syncWakeMode()
+    }
+    private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { render() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,10 +92,13 @@ class SettingsActivity : AppCompatActivity() {
         secrets = SecretStore(this)
         usage = UsageStore(this)
         history = CommandHistory(this)
+        memory = MemoryStore(this)
         setupRows = findViewById(R.id.setup_rows)
         aiRows = findViewById(R.id.ai_rows)
         voiceRows = findViewById(R.id.voice_rows)
         automationRows = findViewById(R.id.automation_rows)
+        visionRows = findViewById(R.id.vision_rows)
+        assistantRows = findViewById(R.id.assistant_rows)
         interfaceRows = findViewById(R.id.interface_rows)
         privacyRows = findViewById(R.id.privacy_rows)
         helpRows = findViewById(R.id.help_rows)
@@ -95,6 +117,8 @@ class SettingsActivity : AppCompatActivity() {
         renderAi()
         renderVoice()
         renderAutomation()
+        renderVision()
+        renderAssistant()
         renderInterface()
         renderPrivacy()
         renderHelp()
@@ -112,7 +136,21 @@ class SettingsActivity : AppCompatActivity() {
         setupRows.addView(row("Microphone", if (mic) "Allowed" else "Allow", done = mic) {
             if (mic) openAppSettings() else askMic.launch(Manifest.permission.RECORD_AUDIO)
         })
+        setupRows.addView(permissionRow("Location", Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        setupRows.addView(permissionRow("Contacts", Manifest.permission.READ_CONTACTS))
+        setupRows.addView(permissionRow("Phone calls", Manifest.permission.CALL_PHONE))
+        setupRows.addView(permissionRow("SMS", Manifest.permission.SEND_SMS))
+        setupRows.addView(permissionRow("Calendar", Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+        setupRows.addView(permissionRow("Notifications", Manifest.permission.POST_NOTIFICATIONS))
         setupRows.addView(row("Excluded apps", "Choose") { chooseExcludedApps() })
+    }
+
+    private fun permissionRow(title: String, vararg perms: String): View {
+        val ok = perms.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
+        return row(title, if (ok) "Allowed" else "Allow", done = ok) {
+            if (ok) toast("$title permission is allowed. Change it in Android app settings")
+            else askPerms.launch(perms.map { it }.toTypedArray())
+        }
     }
 
     private fun renderAi() {
@@ -139,6 +177,19 @@ class SettingsActivity : AppCompatActivity() {
                 }
             })
         }
+        aiRows.addView(row("Google Maps API key (optional)", secrets.hint("maps"), done = secrets.has("maps")) {
+            input(
+                "Google Maps API key",
+                "Optional. Enables traffic-aware routes and Google Places nearby search. Without it, Aura uses OpenStreetMap/OSRM (no live traffic, no toll claims). Stored encrypted on this phone.",
+                "",
+                password = true,
+                neutral = { secrets.set("maps", ""); toast("Maps key removed"); render() }
+            ) { v ->
+                secrets.set("maps", v)
+                toast(if (v.isBlank()) "Maps key removed" else "Maps key saved")
+                render()
+            }
+        })
         aiRows.addView(row("Request timeout", "${settings.timeoutSec} s") {
             numberInput("Request timeout (seconds)", settings.timeoutSec, 5, 300) { settings.timeoutSec = it }
         })
@@ -164,12 +215,205 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun renderVoice() {
         voiceRows.removeAllViews()
+        val store = VoiceStore(this)
+        voiceRows.addView(toggleRow("Wake word \"Hey Aura\"", settings.wakeWordEnabled) { on ->
+            settings.wakeWordEnabled = on
+            AuraService.instance?.syncWakeMode()
+            toast(if (on) "Wake word is on-device. It needs the enrolled voice and starts while Aura is allowed to listen" else "Wake word is off. Use the Talk button, widget, tile or headset button")
+        })
+        voiceRows.addView(toggleRow("Verify my voice every session", settings.voiceVerification) { on ->
+            settings.voiceVerification = on
+            toast(if (on) "Each session asks you to say Hey Aura and verifies your voice" else "Voice verification is off on this phone")
+        })
+        voiceRows.addView(row("Enroll my voice", if (store.hasProfile()) store.enrolledAtText() else "Required", done = store.hasProfile()) { enrollVoice() })
+        if (store.hasProfile()) {
+            voiceRows.addView(row("Delete voice profile", "Delete") { confirmDeleteVoice() })
+        }
         voiceRows.addView(row("Speech language", Names.language(settings.language)) { pickLanguage() })
         voiceRows.addView(row("Speech rate", String.format(Locale.US, "%.1f\u00D7", settings.speechRate)) { pickSpeechRate() })
         voiceRows.addView(toggleRow("Continuous listening", settings.continuousListening) { on ->
             settings.continuousListening = on
             toast(if (on) "Aura listens until you stop the session" else "Push-to-talk: hold the button in the floating window")
         })
+    }
+
+    private fun enrollVoice() {
+        if (!Setup.micAllowed(this)) {
+            askMic.launch(Manifest.permission.RECORD_AUDIO)
+            toast("Allow the microphone, then tap Enroll my voice again")
+            return
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Enroll my voice")
+            .setMessage("Stay in a quiet place. You will say \u201CHey Aura\u201D three times, then one short sentence. Audio is processed on this phone and not kept as recordings.")
+            .setNegativeButton("Cancel", null)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                VoiceEnrollment(this@SettingsActivity).enroll { step ->
+                    runOnUiThread { if (dialog.isShowing) dialog.setMessage("$step\n\nKeep the phone near your mouth.") }
+                }
+            }
+            dialog.dismiss()
+            MaterialAlertDialogBuilder(this@SettingsActivity)
+                .setTitle(if (result.ok) "Voice enrolled" else "Enrollment failed")
+                .setMessage(result.message + if (result.ok) "\n\nEvery new session will verify your voice. The wake phrase works offline for your enrolled voice." else "\n\nTry again in a quieter place.")
+                .setPositiveButton("OK") { _, _ ->
+                    render()
+                    AuraService.instance?.syncWakeMode()
+                }
+                .show()
+        }
+    }
+
+    private fun confirmDeleteVoice() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Delete voice profile?")
+            .setMessage("Your enrolled voice and wake phrase templates are deleted from this phone. You will need to enroll again before a new session.")
+            .setPositiveButton("Delete") { _, _ ->
+                VoiceEnrollment(this).delete()
+                AuraService.instance?.let { svc ->
+                    if (SessionBus.running.value) svc.stopSession()
+                    svc.syncWakeMode()
+                }
+                toast("Voice profile deleted")
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun renderVision() {
+        visionRows.removeAllViews()
+        val cam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        visionRows.addView(row("Camera", if (cam) "Allowed" else "Allow", done = cam) {
+            if (cam) openAppSettings() else askCamera.launch(Manifest.permission.CAMERA)
+        })
+        visionRows.addView(toggleRow("Cloud camera AI (send pictures)", settings.cloudVisionConsent) { on ->
+            settings.cloudVisionConsent = on
+            toast(if (on) "A still picture is sent only for a camera command you ask for, only with your OpenAI or Gemini provider" else "Cloud camera AI is off. Only on-device detection and OCR are used")
+        })
+        visionRows.addView(toggleRow("Allow experimental obstacle mode", settings.obstacleModeAllowed) { on ->
+            settings.obstacleModeAllowed = on
+        })
+        val notif = NotificationStore.isAccessEnabled(this)
+        visionRows.addView(row("Notification access", if (notif) "On" else "Turn on", done = notif) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+    }
+
+    private fun renderAssistant() {
+        assistantRows.removeAllViews()
+        assistantRows.addView(toggleRow("Daily briefing", settings.dailyBriefingEnabled) { on ->
+            settings.dailyBriefingEnabled = on
+            if (on) {
+                DailyBriefing.schedule(this, settings)
+                toast("Daily briefing scheduled at ${settings.dailyBriefingTime}. Quiet hours ${settings.quietStart} to ${settings.quietEnd}")
+            } else {
+                DailyBriefing.cancel(this)
+                toast("Daily briefing off")
+            }
+        })
+        assistantRows.addView(row("Briefing time", settings.dailyBriefingTime) {
+            timeInput("Daily briefing time (24-hour)", settings.dailyBriefingTime) { v ->
+                settings.dailyBriefingTime = v
+                if (settings.dailyBriefingEnabled) DailyBriefing.schedule(this, settings)
+            }
+        })
+        assistantRows.addView(row("Quiet hours start", settings.quietStart) {
+            timeInput("Quiet hours start (24-hour)", settings.quietStart) { v -> settings.quietStart = v }
+        })
+        assistantRows.addView(row("Quiet hours end", settings.quietEnd) {
+            timeInput("Quiet hours end (24-hour)", settings.quietEnd) { v -> settings.quietEnd = v }
+        })
+        val emergency = memory.emergencyContact()
+        assistantRows.addView(row("Emergency contact", emergency?.let { "${it.first} \u00B7 ${it.second}" } ?: "Not set") { editEmergencyContact() })
+        assistantRows.addView(row("Home city", memory.homeCity() ?: "Not saved") {
+            input("Home city", "Used for weather and distance questions. Stored encrypted on this phone.", memory.homeCity().orEmpty(), false) { v ->
+                if (v.isBlank()) memory.remove(MemoryStore.HOME_CITY) else memory.setHomeCity(v)
+                render()
+            }
+        })
+        assistantRows.addView(row("Personal memory", "${memory.all().size} saved") {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Personal memory")
+                .setMessage(memory.describeAll())
+                .setNeutralButton("Forget all") { _, _ -> memory.clear(); toast("Memory cleared"); render() }
+                .setPositiveButton("Close", null)
+                .show()
+        })
+        assistantRows.addView(row("Reminders", "${Reminders.all(this).size} saved") {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Reminders")
+                .setMessage(Reminders.all(this).takeIf { it.isNotEmpty() }?.joinToString("\n") { r ->
+                    val fmt = java.text.SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH)
+                    fmt.format(java.util.Date(r.at)) + "  " + r.text
+                } ?: "No reminders saved.")
+                .setNeutralButton("Cancel all") { _, _ -> Reminders.cancel(this, ""); toast("Reminders cancelled"); render() }
+                .setPositiveButton("Close", null)
+                .show()
+        })
+        assistantRows.addView(row("Battery use", "Allow unrestricted") {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (e: Exception) {
+                toast("Open Android settings, Apps, Aura AI, Battery, and choose Unrestricted")
+            }
+        })
+    }
+
+    private fun editEmergencyContact() {
+        val current = memory.emergencyContact()
+        val nameField = textInput("Name (for example Amma)", password = false, value = current?.first.orEmpty())
+        val numberField = textInput("Phone number", password = false, value = current?.second.orEmpty())
+        numberField.inputType = InputType.TYPE_CLASS_PHONE
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(nameField)
+            addView(numberField)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Emergency contact")
+            .setMessage("Aura calls this person without an extra confirmation when you say \u201Ccall my emergency contact\u201D, and asks before sharing your location by SMS.")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val name = nameField.text.toString().trim()
+                val number = numberField.text.toString().trim()
+                if (number.filter { it.isDigit() }.length < 3) {
+                    toast("Enter a valid phone number")
+                } else {
+                    memory.setEmergencyContact(name.ifBlank { "Emergency contact" }, number)
+                    toast("Emergency contact saved")
+                    render()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun timeInput(title: String, current: String, onSave: (String) -> Unit) {
+        val field = EditText(this).apply {
+            hint = "HH:MM"
+            setText(current)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_DATETIME
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage("Use 24-hour time, for example 08:00 or 21:30.")
+            .setView(padded(field))
+            .setPositiveButton("Save") { _, _ ->
+                val v = field.text.toString().trim()
+                if (Regex("^([01]?\\d|2[0-3]):[0-5]\\d$").matches(v)) {
+                    onSave(v)
+                    render()
+                } else toast("Enter time as HH:MM, for example 08:00")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun renderAutomation() {
@@ -212,6 +456,17 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderPrivacy() {
         privacyRows.removeAllViews()
         privacyRows.addView(row("Command history", "${history.lines().size} saved") { showHistory() })
+        privacyRows.addView(row("Personal memory", "${memory.all().size} saved") {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Delete personal memory")
+                .setMessage(memory.describeAll())
+                .setPositiveButton("Delete all") { _, _ -> memory.clear(); toast("Personal memory deleted"); render() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        })
+        privacyRows.addView(row("Voice profile", VoiceStore(this).let { if (it.hasProfile()) "Enrolled locally" else "Not enrolled" }) {
+            if (VoiceStore(this).hasProfile()) confirmDeleteVoice() else enrollVoice()
+        })
         privacyRows.addView(row("Clear screenshots", "None saved") {
             if (SessionBus.running.value) {
                 toast("Screenshots are never saved to disk. They stay in memory for one request only")
@@ -234,6 +489,21 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun renderHelp() {
         helpRows.removeAllViews()
+        helpRows.addView(row("Feature guide and limits", "Read") {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Aura AI feature guide")
+                .setMessage(
+                    "Say: Hey Aura. Aura replies: Yes, I'm listening.\n\n" +
+                        "Camera: look in front of me, what is on my left, find the door, read this document, read the medicine label, start looking around, stop looking, start obstacle mode.\n\n" +
+                        "Screen: read my screen, read the heading, read the next paragraph, what buttons are available, describe this screen.\n\n" +
+                        "Daily: what is today's date, what is the weather, today's news, how far is Vijayawada from Hyderabad, find the nearest hospital, gold price, exchange rate.\n\n" +
+                        "Phone: volume up, set brightness to 50, open WiFi settings, set alarm for 6 am, set timer for 10 minutes, call Ravi, read my latest message, reply that I will call later.\n\n" +
+                        "Reminders: remind me tomorrow at 9 AM to call HR. Memory: remember my home is in Vijayawada.\n\n" +
+                        "Limits: voice verification and wake-word use a light on-device model, not a trained security system. Obstacle mode is experimental and never a replacement for a cane or guide dog. Cloud camera AI requires your consent. Routes without a Google Maps key have no live traffic. The AI model can be wrong."
+                )
+                .setPositiveButton("Close", null)
+                .show()
+        })
         helpRows.addView(row("Session log", "For bug reports") { showLog() })
         helpRows.addView(row("Open source licenses", "View") {
             MaterialAlertDialogBuilder(this)
@@ -250,7 +520,7 @@ class SettingsActivity : AppCompatActivity() {
         helpRows.addView(row("About", "Aura AI ${BuildConfig.VERSION_NAME}") {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Aura AI")
-                .setMessage("Personal voice-controlled Android assistant. Local, OpenAI, Gemini or optional OpenRouter provider. No subscription needed; the app uses your own API keys, if you add them.")
+                .setMessage("Personal voice assistant with offline wake word, owner voice verification, camera vision, screen narration, daily information, phone controls, reminders, memory and emergency help. Uses your own OpenAI, Gemini or optional OpenRouter API keys. Private personal use.")
                 .setPositiveButton("Close", null)
                 .show()
         })

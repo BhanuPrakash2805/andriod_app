@@ -278,13 +278,14 @@ class StatusOverlay(
         if (::pauseButton.isInitialized) pauseButton.text = if (value) "Resume" else "Pause"
     }
 
-    fun updateMeta(provider: String, mic: Boolean, capture: Boolean) {
+    fun updateMeta(provider: String, mic: Boolean, capture: Boolean, camera: Boolean = false) {
         providerLine = provider
         if (!::meta.isInitialized) return
         meta.text = listOf(
             provider.ifBlank { "No provider" },
             "Mic ${if (mic) "on" else "off"}",
             "Screen capture ${if (capture) "on" else "off"}",
+            "Camera ${if (camera) "ON" else "off"}",
         ).joinToString("  \u00B7  ")
     }
 

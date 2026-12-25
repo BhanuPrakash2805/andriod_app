@@ -9,5 +9,5 @@
     <string name="widget_stop">Stop</string>
     <string name="tile_active">On. Tap to stop</string>
     <string name="tile_inactive">Tap to start</string>
-    <string name="accessibility_description">Aura AI reads the screen and taps, types and scrolls for you when you ask by voice. Screen text, and a screenshot only when screen capture is on and needed, go to the AI provider you chose in Settings (Local, OpenAI, Gemini or OpenRouter) only while a session runs. In Local mode nothing leaves the phone. Even when idle, Aura AI checks app identities locally and turns its own accessibility off for payment apps and other apps you exclude. Turn it back on yourself afterward.</string>
+    <string name="accessibility_description">Aura AI reads the screen and acts when you ask by voice. It can use the camera only when you ask and shows a camera-active indicator. It can read notifications only if you enable Notification access, and it asks before sending messages or making calls. Screen text, a screenshot only when needed, and a camera picture only when you ask and turn on cloud camera AI go to your chosen AI provider while a session runs. In Local mode nothing leaves the phone. It turns its own accessibility off for payment apps and apps you exclude. Turn it back on yourself afterward.</string>
 </resources>

@@ -46,10 +46,33 @@ License text: `licenses/JOYRIDE-MIT.txt`.
 | Mic state indicator and "starts muted until used" pattern | `kernel/service/src/inc/fun/joyride/skydive/SessionMicrophone.kt` | Idea only, applied to push-to-talk. |
 | `res/drawable/ic_stat_spacejump.xml` name kept from SpaceJump | — | Reused as the notification, tile and widget icon. |
 
+## v3 new files
+
+New v3 code written for Aura AI (not from SpaceJump or Joyride): `voice/` (Dsp, VoiceMath,
+WakePhrase, VoiceStore, VoiceCapture, VoiceEnrollment, WakeLoop, HeadsetButton), `vision/`
+(VisionMath, VisionCommands, CameraController, VisionManager), `assistant/` (DateTimeFacts,
+ReminderParser, DeviceCommand, WeatherFormat, NewsRss, RatesMath, Travel, SearchParse, Web,
+LocationHelper, WeatherService, NewsService, RatesService, SearchService, TravelService,
+CalendarReader, AssistantRouter), `phone/` (MemoryStore, DeviceActions, Reminders,
+DailyBriefing, AuraNotificationListener), `accessibility/` (ScreenNarrator, ScreenQueries),
+`data/SecurePrefs.kt`, new tests `VoiceAndNoiseTest`, `IntentParsingTest`, and docs.
+
+## Data sources and services
+
+Weather and geocoding: Open-Meteo (https://open-meteo.com), free non-commercial use with
+attribution. News: Google News RSS public feed. Exchange rates: open.er-api.com (attribution
+spoken in the answer). Gold spot: gold-api.com. Search: DuckDuckGo HTML and Wikipedia REST.
+Maps and nearby places: OpenStreetMap data © OpenStreetMap contributors
+(https://www.openstreetmap.org/copyright, ODbL), Nominatim, Overpass and OSRM/FOSSGIS public
+endpoints, used with a valid User-Agent and low request rate. Optional Google Maps Platform
+when the user adds their own key; not bundled, no key included.
+
 ## Libraries
 
 Runtime dependencies (Maven Central / Google Maven): AndroidX core-ktx 1.15.0, appcompat 1.7.0,
-Material 1.12.0, lifecycle-runtime-ktx 2.8.7, kotlinx-coroutines 1.9.0, OkHttp 4.12.0.
+Material 1.12.0, lifecycle-runtime-ktx 2.8.7, kotlinx-coroutines 1.9.0, OkHttp 4.12.0,
+ML Kit Object Detection bundled 17.0.2 and ML Kit Text Recognition bundled 16.0.1
+(Google ML Kit Terms of Service; models run on-device and are bundled in the APK).
 
 Test dependencies: JUnit 4.13.2, org.json 20240303, OkHttp MockWebServer 4.12.0,
 kotlinx-coroutines-test 1.9.0.

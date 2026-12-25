@@ -1,14 +1,13 @@
 /*
- * Aura AI — the single authoritative session manager.
- * Origin: adapted from SpaceJump's AuraService (Apache-2.0). Changes: provider system
- * (local / OpenAI / Gemini / OpenRouter), settings-driven voice and automation, pause/resume,
- * screen-capture and microphone indicators, usage tracking, local history, Quick Settings
- * tile and widget refresh (ideas from Joyride, MIT). See THIRD_PARTY_NOTICES.md.
+ * Aura AI — the single authoritative session manager (accessibility + foreground service).
+ * Origin: adapted from SpaceJump's AuraService (Apache-2.0). v3 changes: wake-word loop,
+ * owner-voice verification gate, headset button, deterministic command router, camera vision
+ * manager, camera-active foreground type and indicator. See THIRD_PARTY_NOTICES.md.
  */
 package com.aura.ai.service
 
-import android.accessibilityservice.AccessibilityService
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -20,6 +19,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -32,6 +33,7 @@ import com.aura.ai.agent.Phase
 import com.aura.ai.agent.Pilot
 import com.aura.ai.ai.AIProvider
 import com.aura.ai.ai.ProviderFactory
+import com.aura.ai.assistant.AssistantRouter
 import com.aura.ai.data.AppSettings
 import com.aura.ai.data.CommandHistory
 import com.aura.ai.data.ProviderKind
@@ -45,17 +47,26 @@ import com.aura.ai.phone.PaymentPolicy
 import com.aura.ai.speech.SpeechListener
 import com.aura.ai.ui.MainActivity
 import com.aura.ai.ui.StatusOverlay
+import com.aura.ai.vision.VisionManager
+import com.aura.ai.voice.HeadsetButton
+import com.aura.ai.voice.VoiceStore
+import com.aura.ai.voice.VoiceVerifier
+import com.aura.ai.voice.WakeLoop
+import com.aura.ai.voice.WakePhrase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The accessibility service: it reads and drives the screen, draws the floating assistant
- * window, and while a session runs, listens and hands what it hears to the agent loop.
- * There are no other session managers: the tile, the widget and the app all call into here.
+ * window, and while a session runs, listens and hands what it hears to the command router
+ * and the agent loop. There are no other session managers: the tile, the widget, the app,
+ * the wake-word loop and the headset button all call into here.
  */
 class AuraService : AccessibilityService() {
 
@@ -69,7 +80,6 @@ class AuraService : AccessibilityService() {
         private const val ACTION_STOP = "com.aura.ai.STOP_SESSION"
         private const val ACTION_PAUSE = "com.aura.ai.TOGGLE_PAUSE"
         private const val IDLE_STOP_MS = 5 * 60_000L
-        /** The banner warns this long before the idle stop. */
         private const val IDLE_WARN_MS = 30_000L
     }
 
@@ -84,12 +94,24 @@ class AuraService : AccessibilityService() {
     private var overlay: StatusOverlay? = null
     private var providerName = ""
     private var continuous = true
+    private var router: AssistantRouter? = null
+    private var visionManager: VisionManager? = null
+    private var activeProvider: AIProvider? = null
+    private var wakeLoop: WakeLoop? = null
+    private var headset: HeadsetButton? = null
+    private var idleSpeaker: Speaker? = null
+    private var wakeForeground = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val shutdownIdle = Runnable {
+        idleSpeaker?.shutdown()
+        idleSpeaker = null
+    }
 
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_PAUSE -> togglePause()
-                else -> stopSession()
+                else -> if (pilot != null) stopSession() else stopWakeMode()
             }
         }
     }
@@ -107,6 +129,8 @@ class AuraService : AccessibilityService() {
             }, ContextCompat.RECEIVER_NOT_EXPORTED
         )
         if (protectedAppVisible()) turnOffAccess()
+        headset = HeadsetButton(this) { toggleFromHeadset() }.also { runCatching { it.start() } }
+        syncWakeMode()
     }
 
     // Only inspect package identities while idle. Never start a voice session for detection.
@@ -130,6 +154,9 @@ class AuraService : AccessibilityService() {
             disableSelf()
         } finally {
             stopSession()
+            stopWakeMode()
+            headset?.stop()
+            headset = null
             instance = null
             SessionBus.serviceConnected.value = false
             SessionBus.add("Aura AI accessibility switch-off requested")
@@ -151,6 +178,14 @@ class AuraService : AccessibilityService() {
 
     override fun onDestroy() {
         stopSession()
+        stopWakeMode()
+        headset?.stop()
+        headset = null
+        visionManager?.shutdown()
+        visionManager = null
+        idleSpeaker?.shutdown()
+        idleSpeaker = null
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(actionReceiver)
         } catch (e: IllegalArgumentException) {
@@ -161,11 +196,74 @@ class AuraService : AccessibilityService() {
         super.onDestroy()
     }
 
+    // ---- wake word ----
+
+    private fun audioAllowed(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Called when the app is opened or settings changed: start/stop the offline wake loop. */
+    fun syncWakeMode() {
+        if (SessionBus.running.value || disabling) return
+        val settings = AppSettings(this)
+        if (settings.wakeWordEnabled && VoiceStore(this).hasProfile() && audioAllowed()) startWakeMode()
+        else stopWakeMode()
+    }
+
+    private fun startWakeMode() {
+        if (wakeLoop != null || disabling) return
+        if (!audioAllowed() || !VoiceStore(this).hasProfile()) return
+        try {
+            showWakeNotification()
+        } catch (e: Exception) {
+            SessionBus.add("Wake word could not start here: ${e.message}")
+            return
+        }
+        wakeForeground = true
+        val loop = WakeLoop(this) { speakerVerified -> onWakeDetected(speakerVerified) }
+        wakeLoop = loop
+        loop.start()
+        SessionBus.add("Wake word listening on-device for Hey Aura")
+    }
+
+    private fun stopWakeLoopOnly() {
+        wakeLoop?.stop()
+        wakeLoop = null
+        wakeForeground = false
+    }
+
+    private fun stopWakeMode() {
+        stopWakeLoopOnly()
+        if (!SessionBus.running.value) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        }
+    }
+
+    private fun onWakeDetected(speakerVerified: Boolean) {
+        if (SessionBus.running.value) return
+        if (!speakerVerified) {
+            SessionBus.add("Wake phrase heard, but the voice is not the enrolled owner. Session not started.")
+            return
+        }
+        SessionBus.add("Hey Aura detected with the verified owner voice")
+        val problem = startSession(wakeVerified = true)
+        if (problem != null) SessionBus.add("Could not start session: $problem")
+    }
+
+    private fun toggleFromHeadset() {
+        if (SessionBus.running.value) {
+            stopSession()
+            return
+        }
+        val problem = startSession()
+        if (problem != null) SessionBus.add("Headset button: $problem")
+    }
+
     /**
      * Starts listening and acting. Returns a problem to show the user, or null when it started.
      * [continuousOverride] lets the Talk button choose push-to-talk for one session.
+     * [wakeVerified] is true only when the wake loop already matched the owner voice.
      */
-    fun startSession(continuousOverride: Boolean? = null): String? {
+    fun startSession(continuousOverride: Boolean? = null, wakeVerified: Boolean = false): String? {
         if (pilot != null) return null
         if (disabling) return "Turn on accessibility after leaving the excluded app"
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -177,6 +275,9 @@ class AuraService : AccessibilityService() {
             return "Close excluded apps before starting Aura AI"
         }
         val settings = AppSettings(this)
+        if (settings.voiceVerification && !wakeVerified && !VoiceStore(this).hasProfile()) {
+            return "Enroll your voice in Aura settings first"
+        }
         val secrets = SecretStore(this)
         val providers = ProviderFactory.createWithBackup(settings, secrets)
             ?: return when (settings.provider) {
@@ -186,6 +287,9 @@ class AuraService : AccessibilityService() {
         val (mainProvider, backupProvider) = providers
         val usage = UsageStore(this)
 
+        stopWakeLoopOnly()
+        idleSpeaker?.quiet()
+
         val hands = AccessibilityPhone(this, payments, ::stopSession, ::turnOffAccess)
         startForegroundNotice(settings)
 
@@ -193,9 +297,11 @@ class AuraService : AccessibilityService() {
         scope = sessionScope
         continuous = continuousOverride ?: settings.continuousListening
         providerName = providerLabel(settings, mainProvider)
+        activeProvider = mainProvider
         SessionBus.provider.value = providerName
         SessionBus.paused.value = false
         SessionBus.micActive.value = continuous
+        SessionBus.cameraActive.value = false
         SessionBus.reply.value = ""
         SessionBus.resetSession()
 
@@ -212,18 +318,16 @@ class AuraService : AccessibilityService() {
             },
         )
         overlay = statusOverlay
-        statusOverlay.updateMeta(providerName, continuous, false)
+        statusOverlay.updateMeta(providerName, continuous, false, false)
         statusOverlay.show()
 
-        // Session clock: speech, each task step and each finished reply count as activity, so a
-        // finished task never looks like five quiet minutes.
+        // Session clock: speech, each task step and each finished reply count as activity.
         val activity = SessionActivity(SystemClock.elapsedRealtime())
         val voice = Speaker(
             this, settings.language, settings.speechRate,
             onSpeaking = { text ->
                 speech?.speaking = text
                 if (text == null) {
-                    // The reply finished: keep the session awake and make sure the mic listens again.
                     activity.touch(SystemClock.elapsedRealtime())
                     speech?.ensureListening()
                 }
@@ -277,6 +381,34 @@ class AuraService : AccessibilityService() {
         )
         pilot = agent
 
+        val vision = VisionManager(
+            context = this,
+            scope = sessionScope,
+            settings = settings,
+            provider = { activeProvider },
+            onAnswer = { text -> answerReply(text) },
+            onCameraState = { active -> setCameraActive(active) },
+            log = { SessionBus.add(it) },
+        )
+        visionManager = vision
+
+        val commandRouter = AssistantRouter(
+            context = this,
+            settings = settings,
+            secrets = secrets,
+            phone = { hands },
+            provider = { activeProvider },
+            vision = { visionManager },
+            answer = { text -> answerReply(text) },
+            log = { SessionBus.add(it) },
+            onStep = { what, detail -> SessionBus.step(what, detail) },
+            stopSpeaking = {
+                voice.quiet()
+                speech?.speaking = null
+            },
+        )
+        router = commandRouter
+
         val history = CommandHistory(this)
         fun heardSpeech() {
             activity.speech(SystemClock.elapsedRealtime())
@@ -287,19 +419,44 @@ class AuraService : AccessibilityService() {
             context = this,
             language = settings.language,
             onPartial = { text ->
-                heardSpeech()
-                SessionBus.heard.value = text
-                statusOverlay.updateHeard(text)
-                agent.onHeard(text, final = false)
+                val clean = WakePhrase.strip(text)
+                if (clean.isNotBlank()) {
+                    heardSpeech()
+                    SessionBus.heard.value = clean
+                    statusOverlay.updateHeard(clean)
+                    agent.onHeard(clean, final = false)
+                }
             },
             onFinal = { text, others ->
-                if (text.isNotBlank()) {
+                val clean = WakePhrase.strip(text)
+                if (clean.isNotBlank()) {
                     heardSpeech()
-                    SessionBus.heard.value = text
-                    statusOverlay.updateHeard(text)
-                    history.add(text)
+                    SessionBus.heard.value = clean
+                    statusOverlay.updateHeard(clean)
+                    history.add(clean)
                 }
-                agent.onHeard(text, final = true, alsoHeard = others)
+                val also = others.map { WakePhrase.strip(it) }.filter { it.isNotBlank() && it != clean }.take(3)
+                if (clean.isBlank()) {
+                    agent.onHeard("", final = true, alsoHeard = also)
+                } else {
+                    sessionScope.launch {
+                        val handled = try {
+                            commandRouter.handle(clean, also)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            SessionBus.add("Command error: ${e.message}")
+                            false
+                        }
+                        if (handled) {
+                            activity.touch(SystemClock.elapsedRealtime())
+                            speech?.ensureListening()
+                        } else {
+                            agent.onHeard(clean, final = true, alsoHeard = also)
+                            speech?.ensureListening()
+                        }
+                    }
+                }
             },
             onProblem = { problem ->
                 SessionBus.add(problem)
@@ -323,7 +480,6 @@ class AuraService : AccessibilityService() {
         )
         listener.pushToTalk = !continuous
         speech = listener
-        listener.start()
         sessionScope.launch {
             knownApps = hands.installedApps()
             listener.bias = Hearing.biasing(knownApps)
@@ -335,7 +491,12 @@ class AuraService : AccessibilityService() {
                 delay(5_000)
                 val now = SystemClock.elapsedRealtime()
                 statusOverlay.keepScreenOn(activity.keepScreenOn(now))
-                statusOverlay.updateMeta(providerName, if (continuous) true else SessionBus.micActive.value, SessionBus.captureActive.value)
+                statusOverlay.updateMeta(
+                    providerName,
+                    if (continuous) true else SessionBus.micActive.value,
+                    SessionBus.captureActive.value,
+                    SessionBus.cameraActive.value,
+                )
                 val quiet = activity.quietTime(now, agent.busy || agent.isPaused)
                 if (quiet > IDLE_STOP_MS) {
                     SessionBus.add("No speech for 5 minutes, so the session stopped")
@@ -354,7 +515,30 @@ class AuraService : AccessibilityService() {
             }
         }
 
-        voice.say(if (continuous) "I'm listening." else "Hold the talk button and speak.")
+        // Voice verification gate: every manual session must verify the enrolled owner voice.
+        if (settings.voiceVerification && !wakeVerified) {
+            voice.say("Please say Hey Aura to verify your voice.")
+            sessionScope.launch {
+                val verified = withContext(Dispatchers.IO) {
+                    runCatching { VoiceVerifier(this@AuraService).captureAndVerify() }.getOrDefault(false)
+                }
+                if (verified) {
+                    SessionBus.add("Owner voice verified")
+                    voice.say(if (continuous) "Yes, I'm listening." else "Hold the talk button and speak.")
+                    listener.start()
+                } else {
+                    SessionBus.add("Voice verification failed: session stopped")
+                    voice.say("I could not verify your voice. This session will stop.")
+                    delay(2200)
+                    stopSession()
+                }
+            }
+        } else {
+            if (wakeVerified) SessionBus.add("Wake phrase and owner voice verified")
+            voice.say(if (continuous) "Yes, I'm listening." else "Hold the talk button and speak.")
+            listener.start()
+        }
+
         SessionBus.running.value = true
         SessionBus.add(
             "Session started with ${mainProvider.displayName}" +
@@ -366,8 +550,87 @@ class AuraService : AccessibilityService() {
         return null
     }
 
+    /** Central reply path for the router and vision answers: shows and speaks the text. */
+    private fun answerReply(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { answerReply(t) }
+            return
+        }
+        router?.rememberAnswer(t)
+        SessionBus.reply.value = t
+        SessionBus.add("Answer: ${t.take(300)}")
+        overlay?.updateReply(t)
+        overlay?.update(AgentStatus(Phase.ACTING, "Answer", t.take(140)))
+        SessionBus.step("Answered", t.take(160))
+        speaker?.say(t)
+    }
+
+    private fun setCameraActive(active: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { setCameraActive(active) }
+            return
+        }
+        SessionBus.cameraActive.value = active
+        overlay?.updateMeta(
+            providerName,
+            if (continuous) true else SessionBus.micActive.value,
+            SessionBus.captureActive.value,
+            active,
+        )
+        val settings = AppSettings(this)
+        if (active) {
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification("Camera active. Ask what is in front of you, or say stop looking."),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
+                )
+            } catch (e: Exception) {
+                SessionBus.add("Camera indicator could not be shown: ${e.message}")
+            }
+        } else if (SessionBus.running.value) {
+            try {
+                startForeground(NOTIFICATION_ID, buildNotification(sessionText(settings)), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } catch (e: Exception) {
+                // keep the existing notification
+            }
+        }
+    }
+
+    /** Speaks a reminder or daily briefing outside a running session (notification is also posted). */
+    fun speakOutsideSession(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        if (SessionBus.running.value) {
+            answerReply(t)
+            return
+        }
+        mainHandler.post {
+            if (SessionBus.running.value) {
+                answerReply(t)
+                return@post
+            }
+            SessionBus.reply.value = t
+            SessionBus.add("Spoken: ${t.take(250)}")
+            val settings = AppSettings(this)
+            val sp = idleSpeaker ?: Speaker(this, settings.language, settings.speechRate, onSpeaking = { }, onVoices = {}).also {
+                idleSpeaker = it
+            }
+            sp.say(t)
+            mainHandler.removeCallbacks(shutdownIdle)
+            mainHandler.postDelayed(shutdownIdle, 60_000)
+        }
+    }
+
     private fun statusOverlayMeta(provider: AIProvider) {
-        overlay?.updateMeta(providerName.ifBlank { provider.displayName }, if (continuous) true else SessionBus.micActive.value, SessionBus.captureActive.value)
+        overlay?.updateMeta(
+            providerName.ifBlank { provider.displayName },
+            if (continuous) true else SessionBus.micActive.value,
+            SessionBus.captureActive.value,
+            SessionBus.cameraActive.value,
+        )
     }
 
     /** Pause or resume the current task (overlay button or notification action). */
@@ -382,12 +645,18 @@ class AuraService : AccessibilityService() {
 
     fun stopSession() {
         if (pilot == null) return
+        visionManager?.stopAll()
+        visionManager?.shutdown()
+        visionManager = null
+        router?.reset()
+        router = null
         speech?.stop()
         speech = null
         speaker?.shutdown()
         speaker = null
         pilot?.shutdown()
         pilot = null
+        activeProvider = null
         phone?.invalidate()
         phone = null
         scope?.cancel()
@@ -397,11 +666,13 @@ class AuraService : AccessibilityService() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         SessionBus.running.value = false
         SessionBus.micActive.value = false
+        SessionBus.cameraActive.value = false
         SessionBus.reply.value = ""
         SessionBus.heard.value = ""
         SessionBus.status.value = AgentStatus.idle
         SessionBus.add("Session stopped")
         AuraWidget.refresh(this)
+        if (!disabling) syncWakeMode()
     }
 
     private fun providerLabel(settings: AppSettings, provider: AIProvider): String {
@@ -413,11 +684,10 @@ class AuraService : AccessibilityService() {
         return "${provider.displayName} \u00B7 $model"
     }
 
-    private fun startForegroundNotice(settings: AppSettings) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
-        )
+    private fun sessionText(settings: AppSettings): String =
+        if (settings.continuousListening) getString(R.string.notification_text) else getString(R.string.notification_text_ptt)
+
+    private fun buildNotification(text: String): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
@@ -427,8 +697,7 @@ class AuraService : AccessibilityService() {
         val pause = PendingIntent.getBroadcast(
             this, 2, Intent(ACTION_PAUSE).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE
         )
-        val text = if (settings.continuousListening) getString(R.string.notification_text) else getString(R.string.notification_text_ptt)
-        val notification = Notification.Builder(this, CHANNEL)
+        return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_spacejump)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
@@ -437,8 +706,32 @@ class AuraService : AccessibilityService() {
             .addAction(Notification.Action.Builder(null, "Pause / Resume", pause).build())
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
+    }
+
+    private fun ensureChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
+        )
+    }
+
+    private fun showWakeNotification() {
+        ensureChannel()
+        startForeground(
+            NOTIFICATION_ID,
+            buildNotification("Wake word active. Say Hey Aura. It works offline."),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+        )
+    }
+
+    private fun startForegroundNotice(settings: AppSettings) {
+        ensureChannel()
         try {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(sessionText(settings)),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
         } catch (e: Exception) {
             SessionBus.add("Couldn't show the session notification: ${e.message}")
         }
