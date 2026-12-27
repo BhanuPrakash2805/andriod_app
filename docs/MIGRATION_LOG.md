@@ -197,3 +197,131 @@ Result:
 - Build and unit tests pass: yes.
 - Physical device: install and app launch checked; voice/accessibility flows pending (accessibility not enabled).
 - Ready for Phase 2: yes.
+
+---
+
+## Phase 2 — Data/repository separation and compatibility suite
+
+### Status
+
+- **PARTIALLY VERIFIED** — JVM tests and debug build pass; physical-device upgrade, Keystore instrumentation and device acceptance are pending.
+- Covered by tag `architecture-phase2` on branch `architecture-migration` after this entry.
+
+### Files created
+
+- `app/src/main/java/com/aura/ai/feature/memory/domain/MemoryEntry.kt`
+- `app/src/main/java/com/aura/ai/feature/memory/domain/MemoryRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/memory/data/MemoryCodec.kt`
+- `app/src/main/java/com/aura/ai/feature/reminders/domain/Reminder.kt`
+- `app/src/main/java/com/aura/ai/feature/reminders/domain/ReminderRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/reminders/data/ReminderCodec.kt`
+- `app/src/main/java/com/aura/ai/feature/reminders/data/SecureReminderRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/briefing/domain/PendingBriefing.kt`
+- `app/src/main/java/com/aura/ai/feature/briefing/domain/BriefingRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/briefing/data/BriefingCodec.kt`
+- `app/src/main/java/com/aura/ai/feature/conversation/domain/ConversationRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/conversation/data/ConversationCodec.kt`
+- `app/src/main/java/com/aura/ai/feature/voice/domain/VoiceProfileRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/voice/data/VoiceProfileCodec.kt`
+- `app/src/main/java/com/aura/ai/feature/settings/domain/SettingsRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/settings/domain/SecretRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/settings/domain/HistoryRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/settings/domain/UsageRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/settings/data/SettingsKeys.kt`
+- `app/src/main/java/com/aura/ai/feature/phone/domain/PaymentExclusionRepository.kt`
+- `app/src/main/java/com/aura/ai/feature/phone/data/SecurePaymentExclusionRepository.kt`
+- `app/src/test/java/com/aura/ai/StorageCompatibilityTest.kt`
+
+### Files changed
+
+- `app/src/main/java/com/aura/ai/phone/MemoryStore.kt`
+- `app/src/main/java/com/aura/ai/phone/Reminders.kt`
+- `app/src/main/java/com/aura/ai/phone/DailyBriefing.kt`
+- `app/src/main/java/com/aura/ai/phone/PaymentApps.kt`
+- `app/src/main/java/com/aura/ai/phone/DeviceActions.kt`
+- `app/src/main/java/com/aura/ai/data/ConversationStore.kt`
+- `app/src/main/java/com/aura/ai/data/SecurePrefs.kt`
+- `app/src/main/java/com/aura/ai/data/Settings.kt`
+- `app/src/main/java/com/aura/ai/voice/VoiceStore.kt`
+- `app/src/main/java/com/aura/ai/app/di/AppContainer.kt`
+- `app/src/main/java/com/aura/ai/assistant/AssistantRouter.kt`
+- `app/src/main/java/com/aura/ai/service/AuraService.kt`
+- `app/src/main/java/com/aura/ai/ui/SettingsActivity.kt`
+- `app/src/main/java/com/aura/ai/ui/StatusOverlay.kt`
+- `app/src/main/java/com/aura/ai/ai/AiModels.kt`
+- `app/src/main/java/com/aura/ai/vision/VisionManager.kt`
+- `app/src/main/java/com/aura/ai/vision/VisionSessionManager.kt`
+- `docs/MIGRATION_LOG.md`
+
+### Files removed
+
+- None. `MemoryEntry`, `Reminder` and `PendingBriefing` moved to feature domain files; no source file was deleted.
+
+### Responsibility changes
+
+- Added pure repository contracts for memory, reminders, pending briefing, conversation summary, voice profile, settings, secrets, history, usage and payment exclusions. Domain files have no Android imports.
+- Moved `MemoryEntry`, `Reminder` and `PendingBriefing` data models to feature domain packages and kept `MemoryRepository` query helpers used by routing and settings.
+- Extracted pure codecs: `MemoryCodec`, `ReminderCodec`, `BriefingCodec`, `ConversationCodec`, `VoiceProfileCodec`. They keep the old JSON fields, defaults, clamps and corrupt-input behavior.
+- Existing stores now implement repository contracts and delegate to codecs or `KeyValueStore`. `MemoryStore`, `ConversationStore`, `BriefingStore` and `VoiceStore` also accept an in-memory `KeyValueStore` for JVM tests; public Android constructors are unchanged.
+- `AppSettings`, `SecretStore`, `CommandHistory`, `UsageStore` and `SecurePaymentExclusionRepository` accept `SharedPreferences` directly. Their Android `Context` constructors delegate to the same preference file names. This lets JVM tests use an in-memory fake.
+- Added `SettingsKeys` for frozen settings, history, usage, secrets and Keystore alias names. `AppSettings`, `SecretStore`, `SecurePrefs`, `CommandHistory` and `UsageStore` use these constants.
+- `AppContainer` now exposes repository types: `settings`, `secrets`, `usage`, `history`, `memory`, `conversationStore`, `voiceStore`, `briefingRepository`, `reminderRepository`, `paymentExclusions`.
+- `AssistantRouter` receives memory, conversation, briefing and voice repositories from the service container instead of constructing those stores. `DeviceActions.callContact` accepts `MemoryRepository`.
+- `AuraService` uses `app.secrets` and `app.paymentExclusions`; `SettingsActivity` uses the container repositories for settings, secrets, usage, history, memory, conversation, voice and payment exclusions. Boot and daily-briefing receivers use the container settings and briefing repositories.
+- `ProviderFactory` and app screen/vision parameter types use `SettingsRepository` and `SecretRepository`; existing Android entry points can still pass the concrete stores.
+- No command rules, memory rules, reminder scheduling, briefing content, voice verification, wake logic or UI flow was changed.
+
+### Build and tests
+
+During implementation, the first compile reported three boundary call sites that still expected concrete store classes (`AssistantRouter`/`DeviceActions.callContact`, `StatusOverlay`, `VisionSessionManager`/`VisionManager`). They were changed to repository contracts and the build passed.
+
+Command:
+
+```text
+JAVA_HOME="$PWD/.toolchain/jdk-17.0.21.1+2" ANDROID_HOME="$PWD/.toolchain/sdk" ./gradlew testDebugUnitTest assembleDebug --console=plain
+```
+
+Result:
+
+- `BUILD SUCCESSFUL in 2m 9s`
+- Unit test XML totals: **36 suites, 279 tests, 0 failures, 0 errors, 0 skipped**
+- New `StorageCompatibilityTest`: **24 tests**, all passed.
+- Compatibility coverage: old minimal and full memory records; old reminders with missing `daily`; pending briefing with and without time; conversation summary trimming/length/old missing time; voice profile old shape and optional defaults; corrupt JSON/partial payloads; frozen AES-GCM `SecretCipher` fixture with fixed key plus round-trip, wrong key and tamper checks; settings defaults and clamp ranges; old plain settings values; history line limit and clear; usage counters and reset; payment app `StringSet`; deletion leaves unrelated keys; frozen preference/key/Keystore alias names.
+- Debug APK exists: `app/build/outputs/apk/debug/app-debug.apk` (109,409,748 bytes).
+
+### Compatibility and regression
+
+- Existing encrypted storage formats, pref names, keys, JSON fields, default values, clamps, Keystore aliases (`aura_secrets_v1`, `aura_secure_data_v1`) and cipher envelope layout were preserved.
+- All 255 earlier unit tests still pass. No regressions observed in JVM tests.
+- `KeyValueStore` and repository tests use fake in-memory storage only. Real Android Keystore, `SecurePrefs` runtime, real `SharedPreferences` and alarm receivers were not exercised by the JVM suite.
+- No new Gradle modules, Room, WorkManager, Hilt or Compose dependencies were added.
+- Protected assets: `reference/spacejump/` status clean; `.toolchain/aura-release.jks` unchanged (4276 bytes, same timestamp).
+
+### Physical-device tests
+
+- No Android device was attached during Phase 2 verification (`adb devices` listed no devices). The OPPO CPH2293 used in Phase 1 was not available.
+- Phase 2 debug APK was **not** installed or launched on a phone. No upgrade or old-data-on-device test was done.
+- Keystore alias reuse and seeded-ciphertext instrumentation tests were not run.
+- Physical-device acceptance remains pending.
+
+### Known limitations
+
+- Keystore encryption/decryption for `SecretStore` and `SecurePrefs` remains verified only through the pure `SecretCipher` fixture; Android Keystore instrumentation tests are still required before accepting any storage move.
+- `Reminders` remains a static scheduling facade; `VoiceEnrollment`, `WakeLoop`, `Setup` and `MainActivity` still construct their own stateless store helpers. Router, service, settings and briefing receivers use the container repositories.
+- UI screens still call `Reminders` directly for reminder list/cancel and `PaymentApps.automatic` for installed UPI apps; scheduling and package scanning are platform concerns planned for later phases.
+- Memory query helpers still live on `MemoryStore` behind `MemoryRepository`; moving those rules to a pure memory feature is Phase 3.
+- The compatibility suite freezes name constants and codec defaults, but device-level migration of existing real user data was not tested.
+
+### Rollback
+
+- Phase 2 commits are on branch `architecture-migration`; tag `architecture-phase2` marks them. Phase 1 rollback point is `architecture-phase1` (`06fa1b6`).
+- To roll back Phase 2 only: `git revert` the Phase 2 commit(s), or `git checkout architecture-phase1`.
+- No storage format or Keystore alias changed, so no data rollback is needed. The old and new builds read the same saved data.
+
+### Acceptance
+
+- Repository boundaries added and used by service, router, settings and briefing receivers: yes.
+- Pure codecs and JVM compatibility suite added: yes.
+- Build and unit tests pass: yes (36 suites, 279 tests).
+- Physical-device upgrade and Keystore instrumentation checks: pending (no device attached).
+- Overall Phase 2 status: **PARTIALLY VERIFIED — pending device acceptance**.

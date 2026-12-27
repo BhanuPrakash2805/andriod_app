@@ -10,7 +10,7 @@ import android.content.Context
 import android.os.SystemClock
 import com.aura.ai.ai.AIProvider
 import com.aura.ai.ai.GenerationRequest
-import com.aura.ai.data.AppSettings
+import com.aura.ai.feature.settings.domain.SettingsRepository
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.ObjectDetector
@@ -40,7 +40,7 @@ data class VisionView(
 class VisionManager(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val settings: AppSettings,
+    private val settings: SettingsRepository,
     private val provider: () -> AIProvider?,
     /** Speaks an answer and shows it in the UI. Always called on the main thread. */
     private val onAnswer: (String) -> Unit,

@@ -31,9 +31,11 @@ import com.aura.ai.companion.MemoryStatus
 import com.aura.ai.companion.NameMatch
 import com.aura.ai.companion.SpeakerRole
 import com.aura.ai.ai.AIProvider
-import com.aura.ai.data.AppSettings
-import com.aura.ai.data.ConversationStore
-import com.aura.ai.data.SecretStore
+import com.aura.ai.feature.briefing.domain.BriefingRepository
+import com.aura.ai.feature.conversation.domain.ConversationRepository
+import com.aura.ai.feature.memory.domain.MemoryRepository
+import com.aura.ai.feature.settings.domain.SecretRepository
+import com.aura.ai.feature.settings.domain.SettingsRepository
 import com.aura.ai.diag.Timing
 import com.aura.ai.model.Dir
 import com.aura.ai.model.Move
@@ -43,15 +45,13 @@ import com.aura.ai.phone.Contact as PhoneContact
 import com.aura.ai.phone.ContactMatch
 import com.aura.ai.phone.ContactReply
 import com.aura.ai.phone.ContactStore
-import com.aura.ai.phone.BriefingStore
 import com.aura.ai.phone.DailyBriefing
 import com.aura.ai.phone.DeviceActions
-import com.aura.ai.phone.MemoryStore
 import com.aura.ai.phone.NotificationStore
 import com.aura.ai.phone.PhoneControl
 import com.aura.ai.phone.PhoneResult
 import com.aura.ai.phone.Reminders
-import com.aura.ai.voice.VoiceStore
+import com.aura.ai.feature.voice.domain.VoiceProfileRepository
 import com.aura.ai.voice.WakePhrase
 import com.aura.ai.vision.Horizontal
 import com.aura.ai.vision.VisionCommand
@@ -68,8 +68,12 @@ import java.util.Locale
 
 class AssistantRouter(
     private val context: Context,
-    private val settings: AppSettings,
-    private val secrets: SecretStore,
+    private val settings: SettingsRepository,
+    private val secrets: SecretRepository,
+    private val memory: MemoryRepository,
+    private val conversationStore: ConversationRepository,
+    private val briefingRepository: BriefingRepository,
+    private val voiceStore: VoiceProfileRepository,
     private val phone: () -> PhoneControl?,
     private val provider: () -> AIProvider?,
     private val vision: () -> VisionSessionManager?,
@@ -111,8 +115,6 @@ class AssistantRouter(
     var lastAnswer: String = ""
         private set
     private var pending: Pending? = null
-    private val memory = MemoryStore(context)
-    private val conversationStore = ConversationStore(context)
     private val contacts = ContactStore(context)
     private val device = DeviceActions(context)
     private val weather = WeatherService()
@@ -976,9 +978,9 @@ class AssistantRouter(
             }
             is DeviceCommand.Flashlight -> say(device.setFlashlight(cmd.on))
             DeviceCommand.DailyBriefing -> {
-                val saved = BriefingStore(context).pending()
+                val saved = briefingRepository.pending()
                 if (saved != null && saved.text.isNotBlank()) {
-                    BriefingStore(context).clear()
+                    briefingRepository.clear()
                     say("Your saved briefing. ${saved.text}")
                 } else {
                     say(DailyBriefing.build(context, settings))
@@ -1046,7 +1048,7 @@ class AssistantRouter(
         if (pm != null && !pm.isIgnoringBatteryOptimizations(context.packageName)) {
             issues.add("battery optimization is on, which can stop background listening")
         }
-        if (settings.voiceVerification && !VoiceStore(context).hasProfile()) {
+        if (settings.voiceVerification && !voiceStore.hasProfile()) {
             issues.add("voice is not enrolled")
         }
         val appCount = AppCatalog.peek()?.size ?: 0

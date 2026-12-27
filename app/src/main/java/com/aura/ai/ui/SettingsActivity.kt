@@ -40,23 +40,22 @@ import com.aura.ai.R
 import com.aura.ai.app.di.AppContainer
 import com.aura.ai.ai.AiModels
 import com.aura.ai.ai.ProviderFactory
-import com.aura.ai.data.AppSettings
-import com.aura.ai.data.CommandHistory
 import com.aura.ai.data.ProviderKind
-import com.aura.ai.data.SecretStore
-import com.aura.ai.data.UsageStore
+import com.aura.ai.feature.memory.domain.MemoryRepository
+import com.aura.ai.feature.settings.domain.HistoryRepository
+import com.aura.ai.feature.settings.domain.SecretRepository
+import com.aura.ai.feature.settings.domain.SettingsRepository
+import com.aura.ai.feature.settings.domain.UsageRepository
 import com.aura.ai.phone.PaymentApps
 import com.aura.ai.phone.PaymentPolicy
 import com.aura.ai.assistant.DateTimeFacts
 import com.aura.ai.phone.DailyBriefing
-import com.aura.ai.data.ConversationStore
 import com.aura.ai.phone.MemoryStore
 import com.aura.ai.phone.NotificationStore
 import com.aura.ai.phone.Reminders
 import com.aura.ai.service.AuraService
 import com.aura.ai.service.SessionBus
 import com.aura.ai.voice.VoiceEnrollment
-import com.aura.ai.voice.VoiceStore
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,10 +66,10 @@ class SettingsActivity : AppCompatActivity() {
 
     private val app: AppContainer by lazy { AppContainer.from(this) }
 
-    private lateinit var settings: AppSettings
-    private lateinit var secrets: SecretStore
-    private lateinit var usage: UsageStore
-    private lateinit var history: CommandHistory
+    private lateinit var settings: SettingsRepository
+    private lateinit var secrets: SecretRepository
+    private lateinit var usage: UsageRepository
+    private lateinit var history: HistoryRepository
     private lateinit var setupRows: LinearLayout
     private lateinit var aiRows: LinearLayout
     private lateinit var voiceRows: LinearLayout
@@ -80,7 +79,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var interfaceRows: LinearLayout
     private lateinit var privacyRows: LinearLayout
     private lateinit var helpRows: LinearLayout
-    private lateinit var memory: MemoryStore
+    private lateinit var memory: MemoryRepository
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { render() }
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -664,7 +663,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun chooseExcludedApps() {
         val automatic = PaymentPolicy(PaymentApps.automatic(this))
-        val selected = PaymentApps.extra(this).toMutableSet()
+        val selected = app.paymentExclusions.extra().toMutableSet()
         val apps = packageManager.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
         ).map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
@@ -681,7 +680,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .setPositiveButton(if (SessionBus.running.value) "Save and stop session" else "Save") { _, _ ->
-                PaymentApps.save(this, selected)
+                app.paymentExclusions.save(selected)
                 AuraService.instance?.reloadPaymentApps()
             }.show()
     }

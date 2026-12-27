@@ -26,11 +26,11 @@ import android.widget.Toast
 import com.aura.ai.R
 import com.aura.ai.agent.AgentStatus
 import com.aura.ai.agent.Phase
-import com.aura.ai.data.AppSettings
+import com.aura.ai.feature.settings.domain.SettingsRepository
 
 class StatusOverlay(
     private val context: Context,
-    private val settings: AppSettings,
+    private val settings: SettingsRepository,
     private val onStop: () -> Unit,
     private val onCancel: () -> Unit,
     private val onPauseToggle: () -> Unit,

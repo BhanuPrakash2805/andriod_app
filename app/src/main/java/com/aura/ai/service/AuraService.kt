@@ -46,11 +46,8 @@ import com.aura.ai.assistant.AssistantRouter
 import com.aura.ai.assistant.MessageCommandParser
 import com.aura.ai.companion.CompanionPersona
 import com.aura.ai.companion.LanguagePreference
-import com.aura.ai.data.AppSettings
-import com.aura.ai.data.CommandHistory
 import com.aura.ai.data.ProviderKind
-import com.aura.ai.data.SecretStore
-import com.aura.ai.data.UsageStore
+import com.aura.ai.feature.settings.domain.SettingsRepository
 import com.aura.ai.diag.Timing
 import com.aura.ai.model.BackedUpPlanner
 import com.aura.ai.model.ProviderPlanner
@@ -185,7 +182,7 @@ class AuraService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         disabling = false
-        payments = PaymentApps.policy(this)
+        payments = PaymentApps.policy(this, app.paymentExclusions.extra())
         instance = this
         SessionBus.serviceConnected.value = true
         Timing.clock = { app.monotonicClock.nowNs() }
@@ -216,7 +213,7 @@ class AuraService : AccessibilityService() {
     fun reloadPaymentApps() {
         if (disabling) return
         stopSession()
-        payments = PaymentApps.policy(this)
+        payments = PaymentApps.policy(this, app.paymentExclusions.extra())
         if (protectedAppVisible()) turnOffAccess()
     }
 
@@ -288,6 +285,10 @@ class AuraService : AccessibilityService() {
             context = this,
             settings = settings,
             secrets = app.secrets,
+            memory = app.memory,
+            conversationStore = app.conversationStore,
+            briefingRepository = app.briefingRepository,
+            voiceStore = app.voiceStore,
             phone = { phone },
             provider = { activeProvider },
             vision = { visionManager },
@@ -407,7 +408,7 @@ class AuraService : AccessibilityService() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return "Allow the microphone permission first"
         }
-        payments = PaymentApps.policy(this)
+        payments = PaymentApps.policy(this, app.paymentExclusions.extra())
         if (protectedAppVisible()) {
             turnOffAccess()
             return "Close excluded apps before starting Aura AI"
@@ -416,7 +417,7 @@ class AuraService : AccessibilityService() {
         if (settings.voiceVerification && !wakeVerified && !app.voiceStore.hasProfile()) {
             return "Enroll your voice in Aura settings first"
         }
-        val secrets = SecretStore(this)
+        val secrets = app.secrets
         val providers = ProviderFactory.createWithBackup(settings, secrets)
             ?: return when (settings.provider) {
                 ProviderKind.LOCAL -> "Local mode is not ready. Check Settings"
@@ -535,6 +536,10 @@ class AuraService : AccessibilityService() {
             context = this,
             settings = settings,
             secrets = secrets,
+            memory = app.memory,
+            conversationStore = app.conversationStore,
+            briefingRepository = app.briefingRepository,
+            voiceStore = app.voiceStore,
             phone = { hands },
             provider = { activeProvider },
             vision = { visionManager },
@@ -856,7 +861,7 @@ class AuraService : AccessibilityService() {
         if (!disabling) syncWakeMode()
     }
 
-    private fun providerLabel(settings: AppSettings, provider: AIProvider): String {
+    private fun providerLabel(settings: SettingsRepository, provider: AIProvider): String {
         val model = if (settings.provider == ProviderKind.LOCAL && settings.localServerUrl.isNotBlank()) {
             settings.localServerModel.ifBlank { "local-model" }
         } else {
@@ -865,7 +870,7 @@ class AuraService : AccessibilityService() {
         return "${provider.displayName} \u00B7 $model"
     }
 
-    private fun sessionText(settings: AppSettings): String =
+    private fun sessionText(settings: SettingsRepository): String =
         if (settings.continuousListening) getString(R.string.notification_text) else getString(R.string.notification_text_ptt)
 
     private fun buildNotification(text: String): Notification {
@@ -905,7 +910,7 @@ class AuraService : AccessibilityService() {
         )
     }
 
-    private fun startForegroundNotice(settings: AppSettings) {
+    private fun startForegroundNotice(settings: SettingsRepository) {
         ensureChannel()
         try {
             startForeground(

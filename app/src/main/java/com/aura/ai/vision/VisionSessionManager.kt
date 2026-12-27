@@ -7,13 +7,13 @@ package com.aura.ai.vision
 
 import android.content.Context
 import com.aura.ai.ai.AIProvider
-import com.aura.ai.data.AppSettings
+import com.aura.ai.feature.settings.domain.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 
 class VisionSessionManager(
     context: Context,
     scope: CoroutineScope,
-    settings: AppSettings,
+    settings: SettingsRepository,
     provider: () -> AIProvider?,
     onAnswer: (String) -> Unit,
     onCameraState: (Boolean) -> Unit,

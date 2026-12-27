@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import com.aura.ai.agent.Words
+import com.aura.ai.feature.memory.domain.MemoryRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -185,7 +186,7 @@ class DeviceActions(private val context: Context) {
         else "I opened the dialer with $label's number. Tap the call button to call."
     }
 
-    suspend fun callContact(name: String, memory: MemoryStore, direct: Boolean = true): String {
+    suspend fun callContact(name: String, memory: MemoryRepository, direct: Boolean = true): String {
         val digits = name.filter { it.isDigit() || it == '+' }
         if (digits.length >= 6 && name.none { it.isLetter() }) return callNumber(digits, "that number", direct)
         memory.contactNumber(name)?.let { return callNumber(it, name, direct) }

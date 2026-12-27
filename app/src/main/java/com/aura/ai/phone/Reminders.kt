@@ -14,45 +14,30 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.aura.ai.R
-import com.aura.ai.data.AppSettings
+import com.aura.ai.app.di.AppContainer
+import com.aura.ai.core.data.SecureKeyValueStore
 import com.aura.ai.data.SecurePrefs
+import com.aura.ai.feature.reminders.data.ReminderCodec
+import com.aura.ai.feature.reminders.data.SecureReminderRepository
+import com.aura.ai.feature.reminders.domain.Reminder
+import com.aura.ai.feature.reminders.domain.ReminderRepository
 import com.aura.ai.service.AuraService
 import com.aura.ai.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-data class Reminder(val id: Int, val at: Long, val text: String, val daily: Boolean)
-
 object Reminders {
-    private const val PREF = "reminder_data"
-    private const val KEY = "reminders"
+    private fun repository(context: Context): ReminderRepository =
+        SecureReminderRepository(SecureKeyValueStore(SecurePrefs(context, ReminderCodec.PREF)))
 
-    private fun prefs(context: Context) = SecurePrefs(context, PREF)
+    fun all(context: Context): List<Reminder> = repository(context).all()
 
-    fun all(context: Context): List<Reminder> {
-        val raw = prefs(context).get(KEY)
-        if (raw.isBlank()) return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                Reminder(o.getInt("id"), o.getLong("at"), o.optString("text"), o.optBoolean("daily"))
-            }
-        } catch (e: Exception) { emptyList() }
-    }
-
-    private fun save(context: Context, list: List<Reminder>) {
-        val arr = JSONArray()
-        for (r in list) arr.put(JSONObject().put("id", r.id).put("at", r.at).put("text", r.text).put("daily", r.daily))
-        prefs(context).put(KEY, arr.toString())
-    }
+    private fun save(context: Context, list: List<Reminder>) = repository(context).save(list)
 
     fun add(context: Context, atMillis: Long, text: String, daily: Boolean = false): Reminder {
         var id = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
@@ -205,7 +190,7 @@ class BootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         // No foreground service is started from BOOT_COMPLETED (Android 14/15 restrictions).
         Reminders.rescheduleAll(ctx)
-        val settings = AppSettings(ctx)
+        val settings = AppContainer.from(ctx).settings
         if (settings.dailyBriefingEnabled) DailyBriefing.schedule(ctx, settings)
     }
 }
@@ -215,25 +200,26 @@ class DailyBriefingReceiver : BroadcastReceiver() {
         val ctx = context ?: return
         if (intent?.action != DailyBriefing.ACTION) return
         val pending = goAsync()
+        val app = AppContainer.from(ctx)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val settings = AppSettings(ctx)
+                val settings = app.settings
                 if (!settings.dailyBriefingEnabled) return@launch
                 val now = Calendar.getInstance()
                 Notify.channel(ctx, BriefingChannel, "Daily briefing", NotificationManager.IMPORTANCE_HIGH)
                 val text = DailyBriefing.build(ctx, settings)
                 if (DailyBriefing.inQuietHours(settings, now)) {
-                    if (text.isNotBlank()) BriefingStore(ctx).save(text)
+                    if (text.isNotBlank()) app.briefingRepository.save(text)
                     Notify.post(ctx, 6100, BriefingChannel, "Daily briefing", "Quiet hours. Today's briefing is saved. Say read my briefing when you want it.")
                     return@launch
                 }
-                BriefingStore(ctx).clear()
+                app.briefingRepository.clear()
                 Notify.post(ctx, 6100, BriefingChannel, "Daily briefing", text)
                 AuraService.instance?.speakOutsideSession(text)
             } catch (e: Exception) {
                 // ignore
             } finally {
-                DailyBriefing.schedule(ctx, AppSettings(ctx))
+                DailyBriefing.schedule(ctx, app.settings)
                 pending.finish()
             }
         }

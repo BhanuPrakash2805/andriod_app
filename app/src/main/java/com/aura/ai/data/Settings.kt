@@ -6,10 +6,16 @@
 package com.aura.ai.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.aura.ai.ai.AiModels
 import com.aura.ai.companion.CompanionPersona
+import com.aura.ai.feature.settings.data.SettingsKeys
+import com.aura.ai.feature.settings.domain.HistoryRepository
+import com.aura.ai.feature.settings.domain.SecretRepository
+import com.aura.ai.feature.settings.domain.SettingsRepository
+import com.aura.ai.feature.settings.domain.UsageRepository
 import java.security.KeyStore
 import java.util.Base64
 import javax.crypto.Cipher
@@ -62,8 +68,8 @@ object SecretCipher {
 }
 
 /** API keys, encrypted with a key that never leaves the Android Keystore. Never logged. */
-class SecretStore(context: Context) {
-    private val prefs = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
+class SecretStore(private val prefs: SharedPreferences) : SecretRepository {
+    constructor(context: Context) : this(context.getSharedPreferences(SettingsKeys.PREFS_SECRETS, Context.MODE_PRIVATE))
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -78,12 +84,12 @@ class SecretStore(context: Context) {
         return generator.generateKey()
     }
 
-    fun get(provider: String): String {
+    override fun get(provider: String): String {
         val stored = prefs.getString(provider, null) ?: return ""
         return SecretCipher.open(key(), stored).orEmpty()
     }
 
-    fun set(provider: String, value: String) {
+    override fun set(provider: String, value: String) {
         if (value.isBlank()) {
             prefs.edit().remove(provider).apply()
             return
@@ -91,177 +97,180 @@ class SecretStore(context: Context) {
         prefs.edit().putString(provider, SecretCipher.seal(key(), value.trim())).apply()
     }
 
-    fun has(provider: String): Boolean = get(provider).isNotBlank()
+    override fun has(provider: String): Boolean = get(provider).isNotBlank()
 
-    fun clearAll() = prefs.edit().clear().apply()
+    override fun clearAll() = prefs.edit().clear().apply()
 
     /** Last four characters only, for a Settings summary. Never the full key. */
-    fun hint(provider: String): String {
+    override fun hint(provider: String): String {
         val key = get(provider)
         return if (key.isBlank()) "Add" else "Saved \u2026${key.takeLast(4)}"
     }
 
-    var openRouterKey: String
+    override var openRouterKey: String
         get() = get(ProviderKind.OPENROUTER.id)
         set(value) = set(ProviderKind.OPENROUTER.id, value)
 
     companion object {
-        private const val ALIAS = "aura_secrets_v1"
+        private const val ALIAS = SettingsKeys.SECRET_KEY_ALIAS
     }
 }
 
-class AppSettings(context: Context) {
-    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+class AppSettings(private val prefs: SharedPreferences) : SettingsRepository {
+    constructor(context: Context) : this(context.getSharedPreferences(SettingsKeys.PREFS_SETTINGS, Context.MODE_PRIVATE))
 
-    var provider: ProviderKind
-        get() = ProviderKind.of(prefs.getString("provider", null))
-        set(value) = prefs.edit().putString("provider", value.id).apply()
+    override var provider: ProviderKind
+        get() = ProviderKind.of(prefs.getString(SettingsKeys.PROVIDER, null))
+        set(value) = prefs.edit().putString(SettingsKeys.PROVIDER, value.id).apply()
 
-    fun modelFor(kindId: String): String =
-        prefs.getString("model_$kindId", null) ?: defaultModel(kindId)
+    override fun modelFor(kindId: String): String =
+        prefs.getString(SettingsKeys.MODEL_PREFIX + kindId, null) ?: defaultModel(kindId)
 
-    fun setModel(kindId: String, model: String) = prefs.edit().putString("model_$kindId", model.trim()).apply()
+    override fun setModel(kindId: String, model: String) =
+        prefs.edit().putString(SettingsKeys.MODEL_PREFIX + kindId, model.trim()).apply()
 
-    fun backupModelFor(kindId: String): String = prefs.getString("backup_$kindId", "") ?: ""
+    override fun backupModelFor(kindId: String): String =
+        prefs.getString(SettingsKeys.BACKUP_PREFIX + kindId, "") ?: ""
 
-    fun setBackupModel(kindId: String, model: String) = prefs.edit().putString("backup_$kindId", model.trim()).apply()
+    override fun setBackupModel(kindId: String, model: String) =
+        prefs.edit().putString(SettingsKeys.BACKUP_PREFIX + kindId, model.trim()).apply()
 
     /** Request timeout in seconds. */
-    var timeoutSec: Int
-        get() = prefs.getInt("timeout_sec", 30).coerceIn(5, 300)
-        set(value) = prefs.edit().putInt("timeout_sec", value.coerceIn(5, 300)).apply()
+    override var timeoutSec: Int
+        get() = prefs.getInt(SettingsKeys.TIMEOUT_SEC, 30).coerceIn(5, 300)
+        set(value) = prefs.edit().putInt(SettingsKeys.TIMEOUT_SEC, value.coerceIn(5, 300)).apply()
 
     /** Maximum answer length in tokens. */
-    var maxTokens: Int
-        get() = prefs.getInt("max_tokens", 400).coerceIn(50, 4000)
-        set(value) = prefs.edit().putInt("max_tokens", value.coerceIn(50, 4000)).apply()
+    override var maxTokens: Int
+        get() = prefs.getInt(SettingsKeys.MAX_TOKENS, 400).coerceIn(50, 4000)
+        set(value) = prefs.edit().putInt(SettingsKeys.MAX_TOKENS, value.coerceIn(50, 4000)).apply()
 
     /** Temperature; a negative value means "provider default". */
-    var temperature: Double
-        get() = prefs.getFloat("temperature", -1f).toDouble()
-        set(value) = prefs.edit().putFloat("temperature", value.toFloat()).apply()
+    override var temperature: Double
+        get() = prefs.getFloat(SettingsKeys.TEMPERATURE, -1f).toDouble()
+        set(value) = prefs.edit().putFloat(SettingsKeys.TEMPERATURE, value.toFloat()).apply()
 
-    fun temperatureOrNull(): Double? = temperature.takeIf { it >= 0.0 }
+    override fun temperatureOrNull(): Double? = temperature.takeIf { it >= 0.0 }
 
-    var openaiBaseUrl: String
-        get() = prefs.getString("openai_base", null) ?: com.aura.ai.ai.OpenAiProvider.DEFAULT_BASE
-        set(value) = prefs.edit().putString("openai_base", value.trim()).apply()
+    override var openaiBaseUrl: String
+        get() = prefs.getString(SettingsKeys.OPENAI_BASE, null) ?: com.aura.ai.ai.OpenAiProvider.DEFAULT_BASE
+        set(value) = prefs.edit().putString(SettingsKeys.OPENAI_BASE, value.trim()).apply()
 
-    var geminiBaseUrl: String
-        get() = prefs.getString("gemini_base", null) ?: com.aura.ai.ai.GeminiProvider.DEFAULT_BASE
-        set(value) = prefs.edit().putString("gemini_base", value.trim()).apply()
+    override var geminiBaseUrl: String
+        get() = prefs.getString(SettingsKeys.GEMINI_BASE, null) ?: com.aura.ai.ai.GeminiProvider.DEFAULT_BASE
+        set(value) = prefs.edit().putString(SettingsKeys.GEMINI_BASE, value.trim()).apply()
 
-    var openrouterBaseUrl: String
-        get() = prefs.getString("openrouter_base", null) ?: com.aura.ai.ai.OpenRouterProvider.DEFAULT_BASE
-        set(value) = prefs.edit().putString("openrouter_base", value.trim()).apply()
+    override var openrouterBaseUrl: String
+        get() = prefs.getString(SettingsKeys.OPENROUTER_BASE, null) ?: com.aura.ai.ai.OpenRouterProvider.DEFAULT_BASE
+        set(value) = prefs.edit().putString(SettingsKeys.OPENROUTER_BASE, value.trim()).apply()
 
     /** Optional local OpenAI-compatible server, for example llama.cpp on 127.0.0.1. */
-    var localServerUrl: String
-        get() = prefs.getString("local_server", "") ?: ""
-        set(value) = prefs.edit().putString("local_server", value.trim()).apply()
+    override var localServerUrl: String
+        get() = prefs.getString(SettingsKeys.LOCAL_SERVER, "") ?: ""
+        set(value) = prefs.edit().putString(SettingsKeys.LOCAL_SERVER, value.trim()).apply()
 
-    var localServerModel: String
-        get() = prefs.getString("local_server_model", "") ?: ""
-        set(value) = prefs.edit().putString("local_server_model", value.trim()).apply()
+    override var localServerModel: String
+        get() = prefs.getString(SettingsKeys.LOCAL_SERVER_MODEL, "") ?: ""
+        set(value) = prefs.edit().putString(SettingsKeys.LOCAL_SERVER_MODEL, value.trim()).apply()
 
     // ---- voice ----
-    var language: String
-        get() = prefs.getString("language", "auto") ?: "auto"
-        set(value) = prefs.edit().putString("language", value.trim()).apply()
+    override var language: String
+        get() = prefs.getString(SettingsKeys.LANGUAGE, "auto") ?: "auto"
+        set(value) = prefs.edit().putString(SettingsKeys.LANGUAGE, value.trim()).apply()
 
-    var speechRate: Float
-        get() = prefs.getFloat("speech_rate", 1.1f).coerceIn(0.5f, 2.0f)
-        set(value) = prefs.edit().putFloat("speech_rate", value.coerceIn(0.5f, 2.0f)).apply()
+    override var speechRate: Float
+        get() = prefs.getFloat(SettingsKeys.SPEECH_RATE, 1.1f).coerceIn(0.5f, 2.0f)
+        set(value) = prefs.edit().putFloat(SettingsKeys.SPEECH_RATE, value.coerceIn(0.5f, 2.0f)).apply()
 
     /** Reply language preference: "auto", "en" or "te". */
-    var replyLanguage: String
-        get() = CompanionPersona.codeOf(CompanionPersona.preferenceOf(prefs.getString("reply_language", "auto")))
+    override var replyLanguage: String
+        get() = CompanionPersona.codeOf(CompanionPersona.preferenceOf(prefs.getString(SettingsKeys.REPLY_LANGUAGE, "auto")))
         set(value) = prefs.edit()
-            .putString("reply_language", CompanionPersona.codeOf(CompanionPersona.preferenceOf(value)))
+            .putString(SettingsKeys.REPLY_LANGUAGE, CompanionPersona.codeOf(CompanionPersona.preferenceOf(value)))
             .apply()
 
     /** False = push-to-talk, true = continuous listening (default). */
-    var continuousListening: Boolean
-        get() = prefs.getBoolean("continuous", true)
-        set(value) = prefs.edit().putBoolean("continuous", value).apply()
+    override var continuousListening: Boolean
+        get() = prefs.getBoolean(SettingsKeys.CONTINUOUS, true)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.CONTINUOUS, value).apply()
 
     // ---- automation ----
-    var confirmSensitive: Boolean
-        get() = prefs.getBoolean("confirm_sensitive", true)
-        set(value) = prefs.edit().putBoolean("confirm_sensitive", value).apply()
+    override var confirmSensitive: Boolean
+        get() = prefs.getBoolean(SettingsKeys.CONFIRM_SENSITIVE, true)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.CONFIRM_SENSITIVE, value).apply()
 
-    var actionLimit: Int
-        get() = prefs.getInt("action_limit", 30).coerceIn(5, 100)
-        set(value) = prefs.edit().putInt("action_limit", value.coerceIn(5, 100)).apply()
+    override var actionLimit: Int
+        get() = prefs.getInt(SettingsKeys.ACTION_LIMIT, 30).coerceIn(5, 100)
+        set(value) = prefs.edit().putInt(SettingsKeys.ACTION_LIMIT, value.coerceIn(5, 100)).apply()
 
     /** Screenshots are only taken when this is on. */
-    var screenCapture: Boolean
-        get() = prefs.getBoolean("screen_capture", true)
-        set(value) = prefs.edit().putBoolean("screen_capture", value).apply()
+    override var screenCapture: Boolean
+        get() = prefs.getBoolean(SettingsKeys.SCREEN_CAPTURE, true)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.SCREEN_CAPTURE, value).apply()
 
     // ---- interface ----
     /** "dark" or "light". */
-    var theme: String
-        get() = prefs.getString("theme", "dark") ?: "dark"
-        set(value) = prefs.edit().putString("theme", value).apply()
+    override var theme: String
+        get() = prefs.getString(SettingsKeys.THEME, "dark") ?: "dark"
+        set(value) = prefs.edit().putString(SettingsKeys.THEME, value).apply()
 
     /** Floating window width as a percent of the screen width. */
-    var pillScale: Int
-        get() = prefs.getInt("pill_scale", 92).coerceIn(60, 100)
-        set(value) = prefs.edit().putInt("pill_scale", value.coerceIn(60, 100)).apply()
+    override var pillScale: Int
+        get() = prefs.getInt(SettingsKeys.PILL_SCALE, 92).coerceIn(60, 100)
+        set(value) = prefs.edit().putInt(SettingsKeys.PILL_SCALE, value.coerceIn(60, 100)).apply()
 
     /** Floating window opacity as a percent. */
-    var pillAlpha: Int
-        get() = prefs.getInt("pill_alpha", 95).coerceIn(40, 100)
-        set(value) = prefs.edit().putInt("pill_alpha", value.coerceIn(40, 100)).apply()
+    override var pillAlpha: Int
+        get() = prefs.getInt(SettingsKeys.PILL_ALPHA, 95).coerceIn(40, 100)
+        set(value) = prefs.edit().putInt(SettingsKeys.PILL_ALPHA, value.coerceIn(40, 100)).apply()
 
     /** Saved floating window position in pixels; -1 means the default top-center. */
-    var pillX: Int
-        get() = prefs.getInt("pill_x", -1)
-        set(value) = prefs.edit().putInt("pill_x", value).apply()
+    override var pillX: Int
+        get() = prefs.getInt(SettingsKeys.PILL_X, -1)
+        set(value) = prefs.edit().putInt(SettingsKeys.PILL_X, value).apply()
 
-    var pillY: Int
-        get() = prefs.getInt("pill_y", -1)
-        set(value) = prefs.edit().putInt("pill_y", value).apply()
+    override var pillY: Int
+        get() = prefs.getInt(SettingsKeys.PILL_Y, -1)
+        set(value) = prefs.edit().putInt(SettingsKeys.PILL_Y, value).apply()
 
     // ---- v3: activation, voice verification, vision, briefing ----
     /** Always-on offline wake phrase loop ("Hey Aura") while the app is allowed to listen. */
-    var wakeWordEnabled: Boolean
-        get() = prefs.getBoolean("wake_enabled", true)
-        set(value) = prefs.edit().putBoolean("wake_enabled", value).apply()
+    override var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean(SettingsKeys.WAKE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.WAKE_ENABLED, value).apply()
 
     /** Verify the enrolled owner voice at the start of every session. */
-    var voiceVerification: Boolean
-        get() = prefs.getBoolean("voice_verify", true)
-        set(value) = prefs.edit().putBoolean("voice_verify", value).apply()
+    override var voiceVerification: Boolean
+        get() = prefs.getBoolean(SettingsKeys.VOICE_VERIFY, true)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.VOICE_VERIFY, value).apply()
 
     /** Explicit consent to send a still camera frame to the chosen cloud AI provider. Off by default. */
-    var cloudVisionConsent: Boolean
-        get() = prefs.getBoolean("cloud_vision", false)
-        set(value) = prefs.edit().putBoolean("cloud_vision", value).apply()
+    override var cloudVisionConsent: Boolean
+        get() = prefs.getBoolean(SettingsKeys.CLOUD_VISION, false)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.CLOUD_VISION, value).apply()
 
     /** Experimental obstacle guidance mode is opt-in per session. */
-    var obstacleModeAllowed: Boolean
-        get() = prefs.getBoolean("obstacle_allowed", true)
-        set(value) = prefs.edit().putBoolean("obstacle_allowed", value).apply()
+    override var obstacleModeAllowed: Boolean
+        get() = prefs.getBoolean(SettingsKeys.OBSTACLE_ALLOWED, true)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.OBSTACLE_ALLOWED, value).apply()
 
-    var dailyBriefingEnabled: Boolean
-        get() = prefs.getBoolean("briefing_enabled", false)
-        set(value) = prefs.edit().putBoolean("briefing_enabled", value).apply()
+    override var dailyBriefingEnabled: Boolean
+        get() = prefs.getBoolean(SettingsKeys.BRIEFING_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.BRIEFING_ENABLED, value).apply()
 
     /** "HH:MM" 24-hour time for the daily briefing. */
-    var dailyBriefingTime: String
-        get() = prefs.getString("briefing_time", "08:00") ?: "08:00"
-        set(value) = prefs.edit().putString("briefing_time", value.trim()).apply()
+    override var dailyBriefingTime: String
+        get() = prefs.getString(SettingsKeys.BRIEFING_TIME, "08:00") ?: "08:00"
+        set(value) = prefs.edit().putString(SettingsKeys.BRIEFING_TIME, value.trim()).apply()
 
     /** Quiet hours for briefings and non-emergency announcements, "HH:MM". */
-    var quietStart: String
-        get() = prefs.getString("quiet_start", "22:00") ?: "22:00"
-        set(value) = prefs.edit().putString("quiet_start", value.trim()).apply()
+    override var quietStart: String
+        get() = prefs.getString(SettingsKeys.QUIET_START, "22:00") ?: "22:00"
+        set(value) = prefs.edit().putString(SettingsKeys.QUIET_START, value.trim()).apply()
 
-    var quietEnd: String
-        get() = prefs.getString("quiet_end", "07:00") ?: "07:00"
-        set(value) = prefs.edit().putString("quiet_end", value.trim()).apply()
+    override var quietEnd: String
+        get() = prefs.getString(SettingsKeys.QUIET_END, "07:00") ?: "07:00"
+        set(value) = prefs.edit().putString(SettingsKeys.QUIET_END, value.trim()).apply()
 
     companion object {
         fun defaultModel(kindId: String): String = when (kindId) {
@@ -274,22 +283,22 @@ class AppSettings(context: Context) {
 }
 
 /** Local command history (heard commands and what was done), kept on the phone only. */
-class CommandHistory(context: Context) {
-    private val prefs = context.getSharedPreferences("history", Context.MODE_PRIVATE)
+class CommandHistory(private val prefs: SharedPreferences) : HistoryRepository {
+    constructor(context: Context) : this(context.getSharedPreferences(SettingsKeys.PREFS_HISTORY, Context.MODE_PRIVATE))
 
-    fun lines(): List<String> = synchronized(LOCK) {
-        prefs.getString("lines", "").orEmpty().split("\n").filter { it.isNotBlank() }
+    override fun lines(): List<String> = synchronized(LOCK) {
+        prefs.getString(SettingsKeys.HISTORY_LINES, "").orEmpty().split("\n").filter { it.isNotBlank() }
     }
 
-    fun add(line: String) = synchronized(LOCK) {
+    override fun add(line: String) = synchronized(LOCK) {
         val clean = line.replace("\n", " ").trim().take(200)
         if (clean.isEmpty()) return
-        val current = prefs.getString("lines", "").orEmpty().split("\n").filter { it.isNotBlank() }
+        val current = prefs.getString(SettingsKeys.HISTORY_LINES, "").orEmpty().split("\n").filter { it.isNotBlank() }
         val next = (current + clean).takeLast(MAX)
-        prefs.edit().putString("lines", next.joinToString("\n")).apply()
+        prefs.edit().putString(SettingsKeys.HISTORY_LINES, next.joinToString("\n")).apply()
     }
 
-    fun clear() = synchronized(LOCK) { prefs.edit().remove("lines").apply() }
+    override fun clear() = synchronized(LOCK) { prefs.edit().remove(SettingsKeys.HISTORY_LINES).apply() }
 
     companion object {
         const val MAX = 40
@@ -298,24 +307,24 @@ class CommandHistory(context: Context) {
 }
 
 /** Token usage totals per provider, shown in Settings. No prices are guessed or stored. */
-class UsageStore(context: Context) {
-    private val prefs = context.getSharedPreferences("usage", Context.MODE_PRIVATE)
+class UsageStore(private val prefs: SharedPreferences) : UsageRepository {
+    constructor(context: Context) : this(context.getSharedPreferences(SettingsKeys.PREFS_USAGE, Context.MODE_PRIVATE))
 
-    fun record(provider: String, input: Int, output: Int) {
-        val requests = prefs.getInt("req_$provider", 0) + 1
-        val inTokens = prefs.getInt("in_$provider", 0) + input.coerceAtLeast(0)
-        val outTokens = prefs.getInt("out_$provider", 0) + output.coerceAtLeast(0)
+    override fun record(provider: String, input: Int, output: Int) {
+        val requests = prefs.getInt(SettingsKeys.USAGE_REQ_PREFIX + provider, 0) + 1
+        val inTokens = prefs.getInt(SettingsKeys.USAGE_IN_PREFIX + provider, 0) + input.coerceAtLeast(0)
+        val outTokens = prefs.getInt(SettingsKeys.USAGE_OUT_PREFIX + provider, 0) + output.coerceAtLeast(0)
         prefs.edit()
-            .putInt("req_$provider", requests)
-            .putInt("in_$provider", inTokens)
-            .putInt("out_$provider", outTokens)
+            .putInt(SettingsKeys.USAGE_REQ_PREFIX + provider, requests)
+            .putInt(SettingsKeys.USAGE_IN_PREFIX + provider, inTokens)
+            .putInt(SettingsKeys.USAGE_OUT_PREFIX + provider, outTokens)
             .apply()
     }
 
-    fun summary(provider: String): String =
-        "${prefs.getInt("req_$provider", 0)} requests, " +
-            "${prefs.getInt("in_$provider", 0)} input tokens, " +
-            "${prefs.getInt("out_$provider", 0)} output tokens"
+    override fun summary(provider: String): String =
+        "${prefs.getInt(SettingsKeys.USAGE_REQ_PREFIX + provider, 0)} requests, " +
+            "${prefs.getInt(SettingsKeys.USAGE_IN_PREFIX + provider, 0)} input tokens, " +
+            "${prefs.getInt(SettingsKeys.USAGE_OUT_PREFIX + provider, 0)} output tokens"
 
-    fun reset() = prefs.edit().clear().apply()
+    override fun reset() = prefs.edit().clear().apply()
 }

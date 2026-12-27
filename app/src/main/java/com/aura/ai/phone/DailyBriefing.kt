@@ -11,42 +11,41 @@ import com.aura.ai.assistant.NewsRss
 import com.aura.ai.assistant.NewsService
 import com.aura.ai.assistant.WeatherFormat
 import com.aura.ai.assistant.WeatherService
-import com.aura.ai.data.AppSettings
+import com.aura.ai.app.di.AppContainer
+import com.aura.ai.core.data.KeyValueStore
+import com.aura.ai.core.data.SecureKeyValueStore
 import com.aura.ai.data.SecurePrefs
+import com.aura.ai.feature.briefing.data.BriefingCodec
+import com.aura.ai.feature.briefing.domain.BriefingRepository
+import com.aura.ai.feature.briefing.domain.PendingBriefing
+import com.aura.ai.feature.settings.domain.SettingsRepository
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Calendar
 
 /** A briefing postponed by quiet hours, saved encrypted until the user asks for it. */
-data class PendingBriefing(val text: String, val at: Long)
+class BriefingStore(private val store: KeyValueStore) : BriefingRepository {
+    constructor(context: Context) : this(SecureKeyValueStore(SecurePrefs(context, BriefingCodec.PREF)))
 
-class BriefingStore(context: Context) {
-    private val prefs = SecurePrefs(context, "briefing_data")
-
-    fun save(text: String, at: Long = System.currentTimeMillis()) {
+    override fun save(text: String, at: Long) {
         val clean = text.trim()
         if (clean.isEmpty()) {
             clear()
             return
         }
-        prefs.put(KEY_TEXT, clean)
-        prefs.put(KEY_AT, at.toString())
+        store.put(BriefingCodec.KEY_TEXT, clean)
+        store.put(BriefingCodec.KEY_AT, at.toString())
     }
 
-    fun pending(): PendingBriefing? {
-        val text = prefs.get(KEY_TEXT).trim()
+    override fun pending(): PendingBriefing? {
+        val text = store.get(BriefingCodec.KEY_TEXT).trim()
         if (text.isEmpty()) return null
-        return PendingBriefing(text, prefs.get(KEY_AT).toLongOrNull() ?: 0L)
+        return PendingBriefing(text, store.get(BriefingCodec.KEY_AT).toLongOrNull() ?: 0L)
     }
 
-    fun clear() {
-        prefs.remove(KEY_TEXT)
-        prefs.remove(KEY_AT)
-    }
-
-    companion object {
-        private const val KEY_TEXT = "pending_text_v1"
-        private const val KEY_AT = "pending_at_v1"
+    override fun clear() {
+        store.remove(BriefingCodec.KEY_TEXT)
+        store.remove(BriefingCodec.KEY_AT)
     }
 }
 
@@ -61,7 +60,7 @@ object DailyBriefing {
         return if (h != null && m != null && h in 0..23 && m in 0..59) h to m else fallbackHour to fallbackMinute
     }
 
-    fun inQuietHours(settings: AppSettings, now: Calendar = Calendar.getInstance()): Boolean {
+    fun inQuietHours(settings: SettingsRepository, now: Calendar = Calendar.getInstance()): Boolean {
         val (qs, qe) = parseTime(settings.quietStart, 22, 0) to parseTime(settings.quietEnd, 7, 0)
         val start = qs.first * 60 + qs.second
         val end = qe.first * 60 + qe.second
@@ -71,7 +70,7 @@ object DailyBriefing {
         else cur >= start || cur < end
     }
 
-    fun schedule(context: Context, settings: AppSettings): Boolean {
+    fun schedule(context: Context, settings: SettingsRepository): Boolean {
         val am = context.getSystemService(AlarmManager::class.java) ?: return false
         val (h, m) = parseTime(settings.dailyBriefingTime, 8, 0)
         val cal = Calendar.getInstance().apply {
@@ -102,12 +101,12 @@ object DailyBriefing {
     }
 
     /** Builds a real briefing from local date, weather, today's reminders and live headlines. */
-    suspend fun build(context: Context, settings: AppSettings): String {
+    suspend fun build(context: Context, settings: SettingsRepository): String {
         val now = ZonedDateTime.now(ZoneId.systemDefault())
         val parts = ArrayList<String>()
         parts.add("Good morning. Today is ${DateTimeFacts.dateText(now)}.")
 
-        val memory = MemoryStore(context)
+        val memory = AppContainer.from(context).memory
         var city = memory.homeCity()
         var lat = memory.homePlace()?.lat
         var lon = memory.homePlace()?.lon

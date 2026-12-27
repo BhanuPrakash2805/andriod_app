@@ -7,9 +7,9 @@
  */
 package com.aura.ai.ai
 
-import com.aura.ai.data.AppSettings
 import com.aura.ai.data.ProviderKind
-import com.aura.ai.data.SecretStore
+import com.aura.ai.feature.settings.domain.SecretRepository
+import com.aura.ai.feature.settings.domain.SettingsRepository
 
 object AiModels {
     // OpenAI (Chat Completions, all support text and image input).
@@ -56,7 +56,7 @@ object AiModels {
 
 /** Builds providers from saved settings. Returns null for a provider that still needs a key. */
 object ProviderFactory {
-    fun create(settings: AppSettings, secret: SecretStore, kind: ProviderKind = settings.provider): AIProvider? {
+    fun create(settings: SettingsRepository, secret: SecretRepository, kind: ProviderKind = settings.provider): AIProvider? {
         val model = settings.modelFor(kind.id)
         val maxTokens = settings.maxTokens
         val timeout = settings.timeoutSec.toLong()
@@ -102,7 +102,7 @@ object ProviderFactory {
     }
 
     /** The active provider plus the optional backup model of the same provider kind. */
-    fun createWithBackup(settings: AppSettings, secret: SecretStore): Pair<AIProvider, AIProvider?>? {
+    fun createWithBackup(settings: SettingsRepository, secret: SecretRepository): Pair<AIProvider, AIProvider?>? {
         val settingsNow = settings
         val main = create(settingsNow, secret) ?: return null
         val backupId = settingsNow.backupModelFor(settingsNow.provider.id)
@@ -115,7 +115,7 @@ object ProviderFactory {
         return main to backup
     }
 
-    private fun providerFor(settings: AppSettings, secret: SecretStore, kind: ProviderKind, model: String): AIProvider? =
+    private fun providerFor(settings: SettingsRepository, secret: SecretRepository, kind: ProviderKind, model: String): AIProvider? =
         when (kind) {
             ProviderKind.LOCAL -> if (settings.localServerUrl.isBlank()) LocalAIProvider() else OpenAiCompatibleProvider(
                 id = "local", displayName = "Local server", baseUrl = settings.localServerUrl.trim(), apiKey = "",

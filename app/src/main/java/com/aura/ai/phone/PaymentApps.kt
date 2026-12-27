@@ -4,15 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import com.aura.ai.feature.phone.data.SecurePaymentExclusionRepository
+import com.aura.ai.feature.phone.domain.PaymentExclusionRepository
 
 object PaymentApps {
-    private fun prefs(context: Context) = context.getSharedPreferences("payment_apps", Context.MODE_PRIVATE)
+    private fun repository(context: Context): PaymentExclusionRepository =
+        SecurePaymentExclusionRepository(context)
 
-    fun extra(context: Context): Set<String> = prefs(context).getStringSet("extra", emptySet()).orEmpty()
+    fun extra(context: Context): Set<String> = repository(context).extra()
 
-    fun save(context: Context, packages: Set<String>) {
-        prefs(context).edit().putStringSet("extra", packages.toSet()).apply()
-    }
+    fun save(context: Context, packages: Set<String>) = repository(context).save(packages)
 
     fun automatic(context: Context): Set<String> =
         context.packageManager.queryIntentActivities(
@@ -20,4 +21,6 @@ object PaymentApps {
         ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
 
     fun policy(context: Context) = PaymentPolicy(automatic(context), extra(context))
+
+    fun policy(context: Context, extra: Set<String>) = PaymentPolicy(automatic(context), extra)
 }

@@ -7,6 +7,7 @@ package com.aura.ai.data
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.aura.ai.feature.settings.data.SettingsKeys
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -43,6 +44,6 @@ class SecurePrefs(context: Context, name: String = "secure_data") {
     fun clear() = prefs.edit().clear().apply()
 
     companion object {
-        private const val ALIAS = "aura_secure_data_v1"
+        private const val ALIAS = SettingsKeys.SECURE_KEY_ALIAS
     }
 }

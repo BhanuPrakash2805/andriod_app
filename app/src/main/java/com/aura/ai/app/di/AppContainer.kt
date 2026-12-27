@@ -19,6 +19,20 @@ import com.aura.ai.data.ConversationStore
 import com.aura.ai.data.SecretStore
 import com.aura.ai.data.SecurePrefs
 import com.aura.ai.data.UsageStore
+import com.aura.ai.feature.briefing.domain.BriefingRepository
+import com.aura.ai.feature.conversation.domain.ConversationRepository
+import com.aura.ai.feature.memory.domain.MemoryRepository
+import com.aura.ai.feature.phone.data.SecurePaymentExclusionRepository
+import com.aura.ai.feature.phone.domain.PaymentExclusionRepository
+import com.aura.ai.feature.reminders.data.ReminderCodec
+import com.aura.ai.feature.reminders.data.SecureReminderRepository
+import com.aura.ai.feature.reminders.domain.ReminderRepository
+import com.aura.ai.feature.settings.domain.HistoryRepository
+import com.aura.ai.feature.settings.domain.SecretRepository
+import com.aura.ai.feature.settings.domain.SettingsRepository
+import com.aura.ai.feature.settings.domain.UsageRepository
+import com.aura.ai.feature.voice.domain.VoiceProfileRepository
+import com.aura.ai.phone.BriefingStore
 import com.aura.ai.phone.MemoryStore
 import com.aura.ai.voice.VoiceStore
 
@@ -31,13 +45,18 @@ class AppContainer private constructor(context: Context) {
 
     val monotonicClock: MonotonicClock = AndroidMonotonicClock
 
-    val settings: AppSettings by lazy { AppSettings(appContext) }
-    val secrets: SecretStore by lazy { SecretStore(appContext) }
-    val usage: UsageStore by lazy { UsageStore(appContext) }
-    val history: CommandHistory by lazy { CommandHistory(appContext) }
-    val memory: MemoryStore by lazy { MemoryStore(appContext) }
-    val conversationStore: ConversationStore by lazy { ConversationStore(appContext) }
-    val voiceStore: VoiceStore by lazy { VoiceStore(appContext) }
+    val settings: SettingsRepository by lazy { AppSettings(appContext) }
+    val secrets: SecretRepository by lazy { SecretStore(appContext) }
+    val usage: UsageRepository by lazy { UsageStore(appContext) }
+    val history: HistoryRepository by lazy { CommandHistory(appContext) }
+    val memory: MemoryRepository by lazy { MemoryStore(appContext) }
+    val conversationStore: ConversationRepository by lazy { ConversationStore(appContext) }
+    val voiceStore: VoiceProfileRepository by lazy { VoiceStore(appContext) }
+    val briefingRepository: BriefingRepository by lazy { BriefingStore(appContext) }
+    val reminderRepository: ReminderRepository by lazy {
+        SecureReminderRepository(secureStore(ReminderCodec.PREF))
+    }
+    val paymentExclusions: PaymentExclusionRepository by lazy { SecurePaymentExclusionRepository(appContext) }
 
     fun newDiagnostics(sink: DiagnosticsSink): Diagnostics = Diagnostics(monotonicClock, sink)
 
