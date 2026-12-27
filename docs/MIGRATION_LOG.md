@@ -318,6 +318,13 @@ Result:
 - To roll back Phase 2 only: `git revert` the Phase 2 commit(s), or `git checkout architecture-phase1`.
 - No storage format or Keystore alias changed, so no data rollback is needed. The old and new builds read the same saved data.
 
+### Physical-device acceptance recheck (Dec 27, 2026)
+
+- Rechecked with `adb start-server`, `adb devices -l` and `adb reconnect offline`: no device listed, authorized or unauthorized.
+- OPPO CPH2293 (serial `DEG665QC798TGATS`) is not connected. No install, upgrade, launch, Logcat capture or on-device data check was done.
+- Phase 2 debug APK from the Phase 2 build is still in place: `app/build/outputs/apk/debug/app-debug.apk` (109,409,748 bytes).
+- Device acceptance stays **PENDING**. Phase 3 must not start until it passes.
+
 ### Acceptance
 
 - Repository boundaries added and used by service, router, settings and briefing receivers: yes.
