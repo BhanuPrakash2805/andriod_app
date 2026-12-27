@@ -8,7 +8,9 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.aura.ai.agent.SpeechLanguage
-import com.aura.ai.agent.Telugu
+import com.aura.ai.companion.CompanionPersona
+import com.aura.ai.companion.LanguagePreference
+import com.aura.ai.companion.SpeechGate
 import java.util.Locale
 
 /**
@@ -25,9 +27,12 @@ class Speaker(
     speaking: (String?) -> Unit,
     /** Called once the voices are known: whether the phone can speak Telugu. */
     voices: (teluguVoice: Boolean) -> Unit = {},
+    /** The saved reply language preference. */
+    initialPreference: LanguagePreference = LanguagePreference.AUTO,
 ) {
     private var language: String = initialLanguage
     private var speechRate: Float = initialRate
+    private var preference: LanguagePreference = initialPreference
     private var onSpeaking: (String?) -> Unit = speaking
     private var onVoices: (teluguVoice: Boolean) -> Unit = voices
 
@@ -37,9 +42,11 @@ class Speaker(
         speechRate: Float,
         onSpeaking: (String?) -> Unit,
         onVoices: (teluguVoice: Boolean) -> Unit = {},
+        languagePreference: LanguagePreference = LanguagePreference.AUTO,
     ) {
         this.language = language
         this.speechRate = speechRate
+        this.preference = languagePreference
         this.onSpeaking = onSpeaking
         this.onVoices = onVoices
         main.post {
@@ -47,6 +54,7 @@ class Speaker(
                 val wanted = Locale.forLanguageTag(SpeechLanguage.englishVoice(language))
                 english = if (tts.isLanguageAvailable(wanted) >= TextToSpeech.LANG_AVAILABLE) wanted else Locale.getDefault()
                 spokenIn = null
+                streamFirst = false
                 runCatching { tts.setSpeechRate(speechRate) }
                 onVoices(telugu != null)
             }
@@ -55,6 +63,7 @@ class Speaker(
 
     /** Detaches session callbacks while the shared engine stays warm. */
     fun detach() {
+        gate.cancel()
         onSpeaking = {}
         onVoices = {}
         if (ready) runCatching { tts.stop() }
@@ -69,6 +78,9 @@ class Speaker(
     private var active = 0
     private var current = ""
     private val completionCallbacks = HashMap<String, () -> Unit>()
+    private val utteranceTexts = HashMap<String, String>()
+    private val gate = SpeechGate()
+    private var streamFirst = false
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         main.post {
@@ -99,6 +111,8 @@ class Speaker(
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 main.post {
+                    val text = utteranceId?.let { utteranceTexts[it] } ?: current
+                    current = text
                     active++
                     onSpeaking(current)
                 }
@@ -115,10 +129,13 @@ class Speaker(
 
     private fun finished(utteranceId: String? = null) {
         main.post {
+            if (utteranceId != null) utteranceTexts.remove(utteranceId)
             val cb = if (utteranceId != null) completionCallbacks.remove(utteranceId) else null
             if (active > 0 && --active == 0) {
                 // The microphone can still catch the end of the sound for a moment.
-                main.postDelayed({ if (active == 0) onSpeaking(null) }, ECHO_TAIL_MS)
+                main.postDelayed({
+                    if (active == 0 && !gate.isActive) onSpeaking(null)
+                }, ECHO_TAIL_MS)
             }
             if (cb != null) main.postDelayed({ cb() }, VERIFY_TAIL_MS)
         }
@@ -158,25 +175,95 @@ class Speaker(
             onFinished?.let { main.postDelayed(it, 600L) }
             return
         }
+        // A new one-shot reply replaces any streamed reply that is still playing.
+        gate.cancel()
+        streamFirst = false
+        val id = submitSpeech(clean, TextToSpeech.QUEUE_FLUSH)
+        if (onFinished != null) {
+            if (id != null) completionCallbacks[id] = onFinished else main.post { onFinished() }
+        }
+    }
+
+    /** Picks the voice for [clean] from the reply language preference and text. */
+    private fun localeFor(clean: String): Locale {
+        val wanted = CompanionPersona.voiceFor(clean, preference)
+        return if (wanted == CompanionPersona.TELUGU) telugu ?: english else english
+    }
+
+    private fun submitSpeech(clean: String, mode: Int): String? {
+        if (!ready) return null
         current = clean
-        // Telugu script is read with the Telugu voice when the phone has one.
-        val locale = telugu?.takeIf { Telugu.has(clean) } ?: english
+        val locale = localeFor(clean)
         if (locale != spokenIn) {
             tts.language = locale
             spokenIn = locale
         }
         val id = "sj-${count++}"
-        if (onFinished != null) completionCallbacks[id] = onFinished
-        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, Bundle(), id)
+        utteranceTexts[id] = clean
+        val ok = runCatching { tts.speak(clean, mode, Bundle(), id) }.getOrDefault(TextToSpeech.ERROR)
+        if (ok != TextToSpeech.SUCCESS) {
+            utteranceTexts.remove(id)
+            return null
+        }
+        return id
+    }
+
+    /**
+     * Starts a streamed reply. Returns a token, or null when speech is not ready yet.
+     * The token is used for every sentence, so a stop or a new reply invalidates it.
+     */
+    fun beginStream(): Long? {
+        if (!ready) return null
+        completionCallbacks.clear()
+        pending = null
+        val token = gate.open()
+        streamFirst = true
+        // Stop the previous reply before the first sentence of the new one arrives.
+        runCatching { tts.stop() }
+        return token
+    }
+
+    /**
+     * Adds one sentence to stream [token]. The first sentence starts at once and later
+     * sentences wait in the TTS queue. Returns false when the stream was stopped.
+     */
+    fun streamSentence(token: Long, sentence: String): Boolean {
+        if (!gate.isOpen(token)) return false
+        val clean = sentence.trim()
+        if (clean.isEmpty()) return true
+        val mode = if (streamFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        streamFirst = false
+        submitSpeech(clean, mode)
+        return true
+    }
+
+    /** Marks stream [token] finished. Returns false when it was stopped before that. */
+    fun endStream(token: Long): Boolean {
+        val wasOpen = gate.close(token)
+        if (wasOpen) {
+            main.postDelayed({
+                if (active == 0 && !gate.isActive) onSpeaking(null)
+            }, ECHO_TAIL_MS)
+        }
+        return wasOpen
     }
 
     fun quiet() {
+        val wasSpeaking = gate.isActive || active > 0
+        gate.cancel()
         completionCallbacks.clear()
-        if (ready) tts.stop()
+        utteranceTexts.clear()
+        if (ready) runCatching { tts.stop() }
+        if (wasSpeaking) {
+            active = 0
+            main.postDelayed({ if (active == 0 && !gate.isActive) onSpeaking(null) }, ECHO_TAIL_MS)
+        }
     }
 
     fun shutdown() {
+        gate.cancel()
         completionCallbacks.clear()
+        utteranceTexts.clear()
         main.removeCallbacksAndMessages(null)
         tts.stop()
         tts.shutdown()

@@ -66,9 +66,18 @@ object VisionMath {
         .replace("teddy bear", "soft toy")
         .replace("traffic light", "traffic light")
 
-    private fun article(word: String): String {
+    fun article(word: String): String {
         val c = word.firstOrNull()?.lowercaseChar() ?: ' '
         return if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') "an" else "a"
+    }
+
+    /** Best matching detection for a spoken target name, or null. */
+    fun findBest(detections: List<Detection>, target: String): Detection? {
+        val wanted = target.lowercase().trim().substringBefore(" ").let { friendly(it) }
+        if (wanted.isEmpty()) return null
+        return detections
+            .filter { friendly(it.label).contains(wanted) || wanted.contains(friendly(it.label)) }
+            .maxByOrNull { it.confidence * it.areaFrac }
     }
 
     private fun sideText(p: Placed): String = when (p.horizontal) {
@@ -139,6 +148,8 @@ object VisionMath {
         else "Please stop. There appears to be ${article(label)} $label $side, close to you."
     }
 
+    const val MEANINGFUL_CHANGE = 0.055f
+
     /** Mean absolute difference of two small grayscale thumbnails, 0..1. */
     fun changeScore(a: ByteArray, b: ByteArray): Float {
         if (a.isEmpty() || b.isEmpty()) return 0f
@@ -148,7 +159,22 @@ object VisionMath {
         return sum / (n * 255f)
     }
 
-    fun isMeaningfulChange(score: Float): Boolean = score >= 0.055f
+    fun isMeaningfulChange(score: Float, threshold: Float = MEANINGFUL_CHANGE): Boolean = score >= threshold
+
+    /** True when enough time has passed for a new camera frame. */
+    fun frameDue(nowMs: Long, lastFrameAtMs: Long, minGapMs: Long): Boolean =
+        lastFrameAtMs <= 0L || nowMs - lastFrameAtMs >= minGapMs
+
+    /** Normalised text key used to skip repeated spoken lines. */
+    fun speechKey(text: String): String = text.lowercase()
+        .replace(Regex("[^a-z0-9 ]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    fun isDuplicateSpeech(a: String, b: String): Boolean {
+        val key = speechKey(a)
+        return key.isNotEmpty() && key == speechKey(b)
+    }
 
     /** Small signature used to avoid repeating identical descriptions. */
     fun signature(detections: List<Detection>): String =

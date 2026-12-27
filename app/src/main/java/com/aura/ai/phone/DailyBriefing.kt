@@ -12,9 +12,43 @@ import com.aura.ai.assistant.NewsService
 import com.aura.ai.assistant.WeatherFormat
 import com.aura.ai.assistant.WeatherService
 import com.aura.ai.data.AppSettings
+import com.aura.ai.data.SecurePrefs
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Calendar
+
+/** A briefing postponed by quiet hours, saved encrypted until the user asks for it. */
+data class PendingBriefing(val text: String, val at: Long)
+
+class BriefingStore(context: Context) {
+    private val prefs = SecurePrefs(context, "briefing_data")
+
+    fun save(text: String, at: Long = System.currentTimeMillis()) {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            clear()
+            return
+        }
+        prefs.put(KEY_TEXT, clean)
+        prefs.put(KEY_AT, at.toString())
+    }
+
+    fun pending(): PendingBriefing? {
+        val text = prefs.get(KEY_TEXT).trim()
+        if (text.isEmpty()) return null
+        return PendingBriefing(text, prefs.get(KEY_AT).toLongOrNull() ?: 0L)
+    }
+
+    fun clear() {
+        prefs.remove(KEY_TEXT)
+        prefs.remove(KEY_AT)
+    }
+
+    companion object {
+        private const val KEY_TEXT = "pending_text_v1"
+        private const val KEY_AT = "pending_at_v1"
+    }
+}
 
 /** Optional scheduled daily briefing with configurable time and quiet hours. */
 object DailyBriefing {

@@ -221,11 +221,13 @@ class DailyBriefingReceiver : BroadcastReceiver() {
                 if (!settings.dailyBriefingEnabled) return@launch
                 val now = Calendar.getInstance()
                 Notify.channel(ctx, BriefingChannel, "Daily briefing", NotificationManager.IMPORTANCE_HIGH)
+                val text = DailyBriefing.build(ctx, settings)
                 if (DailyBriefing.inQuietHours(settings, now)) {
-                    Notify.post(ctx, 6100, BriefingChannel, "Daily briefing", "Quiet hours: briefing saved. Open Aura to read it.")
+                    if (text.isNotBlank()) BriefingStore(ctx).save(text)
+                    Notify.post(ctx, 6100, BriefingChannel, "Daily briefing", "Quiet hours. Today's briefing is saved. Say read my briefing when you want it.")
                     return@launch
                 }
-                val text = DailyBriefing.build(ctx, settings)
+                BriefingStore(ctx).clear()
                 Notify.post(ctx, 6100, BriefingChannel, "Daily briefing", text)
                 AuraService.instance?.speakOutsideSession(text)
             } catch (e: Exception) {

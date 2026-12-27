@@ -149,7 +149,7 @@ class CameraController(private val context: Context) {
                 val image = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return@setOnImageAvailableListener
                 try {
                     val now = System.currentTimeMillis()
-                    if (now - lastFrameAt < MIN_GAP_MS) return@setOnImageAvailableListener
+                    if (!VisionMath.frameDue(now, lastFrameAt, MIN_GAP_MS)) return@setOnImageAvailableListener
                     lastFrameAt = now
                     val frame = convert(image, w, hgt)
                     if (frame != null) {

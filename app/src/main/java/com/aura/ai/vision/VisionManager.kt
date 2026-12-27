@@ -29,6 +29,14 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
+/** One captured view kept for a short time so follow-up questions reuse the same frame. */
+data class VisionView(
+    val frame: CameraFrame,
+    val detections: List<Detection>,
+    val direction: String,
+    val at: Long = System.currentTimeMillis(),
+)
+
 class VisionManager(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -57,6 +65,12 @@ class VisionManager(
     @Volatile private var cameraActive = false
     private var lookJob: Job? = null
     @Volatile private var mode: String = "idle" // idle | look | obstacle
+    /** Called when a new view is captured or described. The session wrapper owns the state. */
+    var onViewChanged: ((VisionView) -> Unit)? = null
+
+    private fun publishView(frame: CameraFrame, detections: List<Detection>, direction: String) {
+        onViewChanged?.invoke(VisionView(frame, detections, direction))
+    }
 
     private val cameraListener = object : CameraController.Listener {
         override fun onFrame(frame: CameraFrame) {
@@ -101,11 +115,11 @@ class VisionManager(
     }
 
     private fun remoteAllowed(): Boolean =
-        settings.cloudVisionConsent && provider()?.let { it.id != "local" } == true
+        VisionPrivacy.cloudAllowed(settings.cloudVisionConsent, provider()?.id)
 
     private suspend fun cloud(jpeg: ByteArray, prompt: String, maxTokens: Int = 240): String? {
         val p = provider() ?: return null
-        if (p.id == "local" || !settings.cloudVisionConsent) return null
+        if (!VisionPrivacy.cloudAllowed(settings.cloudVisionConsent, p.id)) return null
         return try {
             val res = p.generate(
                 GenerationRequest(
@@ -187,6 +201,7 @@ class VisionManager(
             val prompt = VisionCommands.cloudPrompt(VisionCommand.Describe(direction))
             val text = cloud(frame.jpeg, prompt, 260)
             if (text != null) {
+                publishView(frame, emptyList(), direction)
                 onAnswer(text)
                 return
             }
@@ -194,6 +209,7 @@ class VisionManager(
         val dets = detect(frame.bitmap)
         val answer = onDeviceDescription(dets, direction)
         val note = if (!settings.cloudVisionConsent) " For a fuller description, turn on camera AI in settings." else ""
+        publishView(frame, dets, direction)
         onAnswer(answer + note)
     }
 
@@ -204,27 +220,21 @@ class VisionManager(
             return
         }
         val dets = detect(frame.bitmap)
-        val wanted = target.lowercase().substringBefore(" ").let { VisionMath.friendly(it) }
-        val matches = dets.filter { VisionMath.friendly(it.label).contains(wanted) || wanted.contains(VisionMath.friendly(it.label)) }
-        if (matches.isNotEmpty()) {
-            val best = matches.maxByOrNull { it.confidence * it.areaFrac }!!
-            val p = VisionMath.place(best)
-            val side = when (p.horizontal) {
-                Horizontal.LEFT -> "on your left"
-                Horizontal.RIGHT -> "on your right"
-                Horizontal.AHEAD -> "straight ahead"
-            }
-            val article = if (p.label.firstOrNull()?.lowercaseChar() in listOf('a', 'e', 'i', 'o', 'u')) "an" else "a"
-            onAnswer("I can see $article ${p.label} $side, ${p.proximity.replace("a few steps away", "a few steps away")}.")
+        val best = VisionMath.findBest(dets, target)
+        if (best != null) {
+            publishView(frame, dets, "front")
+            onAnswer(VisionWording.locate(best))
             return
         }
         if (remoteAllowed()) {
             val text = cloud(frame.jpeg, VisionCommands.cloudPrompt(VisionCommand.Find(target)), 180)
             if (text != null) {
+                publishView(frame, dets, "front")
                 onAnswer(text)
                 return
             }
         }
+        publishView(frame, dets, "front")
         onAnswer("I can't clearly see a $target with the on-device model. Hold the phone steady and point it there, or turn on camera AI in settings for a better look.")
     }
 
@@ -234,23 +244,18 @@ class VisionManager(
         if (remoteAllowed()) {
             val text = cloud(frame.jpeg, VisionCommands.cloudPrompt(VisionCommand.Identify), 160)
             if (text != null) {
+                publishView(frame, emptyList(), "front")
                 onAnswer(text)
                 return
             }
         }
         val dets = detect(frame.bitmap)
         val top = dets.maxByOrNull { it.confidence * (0.3f + it.areaFrac) }
+        publishView(frame, dets, "front")
         if (top == null) {
             onAnswer("I can't identify the object clearly. Move closer and keep it in the centre of the view.")
         } else {
-            val p = VisionMath.place(top)
-            val side = when (p.horizontal) {
-                Horizontal.LEFT -> "on your left"
-                Horizontal.RIGHT -> "on your right"
-                Horizontal.AHEAD -> "straight ahead"
-            }
-            val article = if (top.label.firstOrNull()?.lowercaseChar() in listOf('a', 'e', 'i', 'o', 'u')) "an" else "a"
-            onAnswer("This looks like $article ${p.label}, $side.")
+            onAnswer(VisionWording.identify(top))
         }
     }
 
@@ -262,21 +267,56 @@ class VisionManager(
         val text = if (local.isNotBlank()) local else if (remoteAllowed()) {
             cloud(frame.jpeg, VisionCommands.cloudPrompt(VisionCommand.ReadText(kind)), 500).orEmpty()
         } else ""
-        if (text.isBlank()) {
-            onAnswer(
-                if (kind == "medicine") "I couldn't read the label clearly. Do not guess the medicine, dose or ingredients. Check the label or ask a pharmacist."
-                else "I couldn't read clear text. Hold the phone steady, move closer and try again."
-            )
-            return
+        publishView(frame, emptyList(), "read")
+        onAnswer(VisionWording.readText(kind, text))
+    }
+
+    /** Answers a follow-up from the cached view. Uses the same privacy gates as a new frame. */
+    suspend fun answerFollowUp(view: VisionView, followUp: VisionFollowUp): String {
+        val dets = if (view.detections.isEmpty()) detect(view.frame.bitmap) else view.detections
+        return when (followUp) {
+            is VisionFollowUp.IsThere -> {
+                val best = VisionMath.findBest(dets, followUp.target)
+                if (best != null) {
+                    "Yes. " + VisionWording.locate(best)
+                } else {
+                    val remote = if (remoteAllowed()) {
+                        cloud(view.frame.jpeg, VisionCommands.cloudPrompt(VisionCommand.Find(followUp.target)), 180)
+                    } else null
+                    remote ?: "I don't clearly see a ${followUp.target} in the current view. Ask me to look again."
+                }
+            }
+            is VisionFollowUp.ReadText -> {
+                val local = ocr(view.frame.bitmap)
+                val text = if (local.isNotBlank()) local else if (remoteAllowed()) {
+                    cloud(view.frame.jpeg, VisionCommands.cloudPrompt(VisionCommand.ReadText(followUp.kind)), 500).orEmpty()
+                } else ""
+                VisionWording.readText(followUp.kind, text)
+            }
+            is VisionFollowUp.Side -> {
+                val remote = if (remoteAllowed()) {
+                    cloud(view.frame.jpeg, VisionCommands.cloudPrompt(VisionCommand.Describe(followUp.direction)), 260)
+                } else null
+                remote ?: onDeviceDescription(dets, followUp.direction)
+            }
+            VisionFollowUp.More -> {
+                val remote = if (remoteAllowed()) {
+                    cloud(
+                        view.frame.jpeg,
+                        "A blind user asked what else is visible in the same view. " +
+                            "Describe only what is clearly visible now in one or two short spoken sentences. " +
+                            "Use relative positions (left, straight ahead, right, near, farther). " +
+                            "Do not invent exact distances, identities, feelings or relationships.",
+                        170,
+                    )
+                } else null
+                remote ?: if (dets.isEmpty()) {
+                    "I don't see anything else clearly in this view."
+                } else {
+                    VisionMath.describe(dets, 8)
+                }
+            }
         }
-        val spoken = text.replace(Regex("\\s*\\n\\s*"), ". ").replace(Regex("\\s+"), " ").trim().take(900)
-        val prefix = when (kind) {
-            "medicine" -> "I read: $spoken. I may miss or misread text, and missing text is not shown. Check the label or ask a pharmacist. Do not rely on this for medicine or chemicals."
-            "bill" -> "I read: $spoken. Some small or unclear text may be missing."
-            "sign" -> "The sign reads: $spoken."
-            else -> "I read: $spoken. If some words are unclear, they may be missing."
-        }
-        onAnswer(prefix)
     }
 
     fun startLookAround() {
@@ -289,36 +329,25 @@ class VisionManager(
         onAnswer("Looking around. I will tell you about important changes. Say stop looking to stop.")
         lookJob?.cancel()
         lookJob = scope.launch(Dispatchers.Default) {
-            var previousThumb: ByteArray? = null
-            var lastSignature = ""
-            var lastAnnouncedAt = 0L
+            val tracker = LookAroundTracker()
             var lastCloudAt = 0L
-            var lastHazardAt = 0L
-            var lastHazard = ""
             var seen: CameraFrame? = null
             while (isActive && mode == "look") {
                 delay(900)
                 val frame = latest ?: continue
                 if (frame === seen) continue
                 seen = frame
-                val change = previousThumb?.let { VisionMath.changeScore(it, frame.thumb) } ?: 1f
-                previousThumb = frame.thumb
                 val dets = detect(frame.bitmap)
-                val sig = VisionMath.signature(dets)
                 val now = SystemClock.elapsedRealtime()
 
-                val hazard = VisionMath.obstacle(dets)
-                if (hazard != null && hazard != lastHazard && now - lastHazardAt >= 5000) {
-                    lastHazard = hazard
-                    lastHazardAt = now
+                val hazard = tracker.hazard(now, VisionMath.obstacle(dets))
+                if (hazard != null) {
+                    publishView(frame, dets, "front")
                     scope.launch { onAnswer(hazard) }
                     continue
                 }
 
-                if (!VisionMath.isMeaningfulChange(change) && sig == lastSignature) continue
-                if (now - lastAnnouncedAt < 6500) continue
-                lastSignature = sig
-                lastAnnouncedAt = now
+                if (!tracker.shouldAnnounce(now, frame.thumb, dets)) continue
                 var text: String? = null
                 if (remoteAllowed() && now - lastCloudAt >= 11000) {
                     lastCloudAt = now
@@ -329,6 +358,10 @@ class VisionManager(
                     )
                 }
                 val say = text ?: onDeviceDescription(dets, "front")
+                val duplicate = tracker.isDuplicate(say)
+                tracker.markAnnounced(now, frame.thumb, dets, say)
+                if (duplicate) continue
+                publishView(frame, dets, "front")
                 scope.launch { onAnswer(say) }
             }
         }

@@ -37,6 +37,8 @@ import com.aura.ai.ai.AIProvider
 import com.aura.ai.ai.ProviderFactory
 import com.aura.ai.assistant.AssistantRouter
 import com.aura.ai.assistant.MessageCommandParser
+import com.aura.ai.companion.CompanionPersona
+import com.aura.ai.companion.LanguagePreference
 import com.aura.ai.data.AppSettings
 import com.aura.ai.data.CommandHistory
 import com.aura.ai.data.ProviderKind
@@ -53,7 +55,7 @@ import com.aura.ai.phone.PaymentPolicy
 import com.aura.ai.speech.SpeechListener
 import com.aura.ai.ui.MainActivity
 import com.aura.ai.ui.StatusOverlay
-import com.aura.ai.vision.VisionManager
+import com.aura.ai.vision.VisionSessionManager
 import com.aura.ai.voice.HeadsetButton
 import com.aura.ai.voice.VoiceStore
 import com.aura.ai.voice.VoiceVerifier
@@ -101,7 +103,7 @@ class AuraService : AccessibilityService() {
     private var providerName = ""
     private var continuous = true
     private var router: AssistantRouter? = null
-    private var visionManager: VisionManager? = null
+    private var visionManager: VisionSessionManager? = null
     private var activeProvider: AIProvider? = null
     private var wakeLoop: WakeLoop? = null
     private var headset: HeadsetButton? = null
@@ -116,13 +118,14 @@ class AuraService : AccessibilityService() {
         rate: Float,
         onSpeaking: (String?) -> Unit,
         onVoices: (Boolean) -> Unit = {},
+        preference: LanguagePreference = LanguagePreference.AUTO,
     ): Speaker {
         val existing = warmTts
         if (existing != null) {
-            existing.configure(language, rate, onSpeaking, onVoices)
+            existing.configure(language, rate, onSpeaking, onVoices, preference)
             return existing
         }
-        val created = Speaker(this, language, rate, onSpeaking, onVoices)
+        val created = Speaker(this, language, rate, onSpeaking, onVoices, preference)
         warmTts = created
         return created
     }
@@ -454,6 +457,7 @@ class AuraService : AccessibilityService() {
                 pilot?.speaksTelugu = telugu
                 if (!telugu) SessionBus.add("This phone has no Telugu voice, so replies are in English")
             },
+            preference = CompanionPersona.preferenceOf(settings.replyLanguage),
         )
         speaker = voice
 
@@ -499,7 +503,7 @@ class AuraService : AccessibilityService() {
         )
         pilot = agent
 
-        val vision = VisionManager(
+        val vision = VisionSessionManager(
             context = this,
             scope = sessionScope,
             settings = settings,
@@ -524,6 +528,10 @@ class AuraService : AccessibilityService() {
                 voice.quiet()
                 speech?.speaking = null
             },
+            beginStream = { voice.beginStream() },
+            onSentence = { token, sentence -> voice.streamSentence(token, sentence) },
+            endStream = { token -> voice.endStream(token) },
+            showAnswer = { text -> showAnswer(text) },
         )
         router = commandRouter
 
@@ -681,11 +689,16 @@ class AuraService : AccessibilityService() {
     }
 
     /** Central reply path for the router and vision answers: shows and speaks the text. */
-    private fun answerReply(text: String) {
+    private fun answerReply(text: String) = deliverAnswer(text, speak = true)
+
+    /** Shows an answer that was already spoken sentence by sentence. */
+    private fun showAnswer(text: String) = deliverAnswer(text, speak = false)
+
+    private fun deliverAnswer(text: String, speak: Boolean) {
         val t = text.trim()
         if (t.isEmpty()) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { answerReply(t) }
+            mainHandler.post { deliverAnswer(t, speak) }
             return
         }
         router?.rememberAnswer(t)
@@ -694,9 +707,11 @@ class AuraService : AccessibilityService() {
         overlay?.updateReply(t)
         overlay?.update(AgentStatus(Phase.ACTING, "Answer", t.take(140)))
         SessionBus.step("Answered", t.take(160))
-        val ttsStart = Timing.mark()
-        speaker?.say(t)
-        Timing.record("tts_dispatch", ttsStart)
+        if (speak) {
+            val ttsStart = Timing.mark()
+            speaker?.say(t)
+            Timing.record("tts_dispatch", ttsStart)
+        }
     }
 
     private fun setCameraActive(active: Boolean) {
@@ -747,7 +762,13 @@ class AuraService : AccessibilityService() {
             SessionBus.reply.value = t
             SessionBus.add("Spoken: ${t.take(250)}")
             val settings = AppSettings(this)
-            val sp = voiceEngine(settings.language, settings.speechRate, onSpeaking = { }, onVoices = {})
+            val sp = voiceEngine(
+                settings.language,
+                settings.speechRate,
+                onSpeaking = { },
+                onVoices = { },
+                preference = CompanionPersona.preferenceOf(settings.replyLanguage),
+            )
             sp.say(t)
         }
     }

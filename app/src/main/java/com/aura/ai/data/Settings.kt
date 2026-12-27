@@ -9,6 +9,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.aura.ai.ai.AiModels
+import com.aura.ai.companion.CompanionPersona
 import java.security.KeyStore
 import java.util.Base64
 import javax.crypto.Cipher
@@ -171,6 +172,13 @@ class AppSettings(context: Context) {
     var speechRate: Float
         get() = prefs.getFloat("speech_rate", 1.1f).coerceIn(0.5f, 2.0f)
         set(value) = prefs.edit().putFloat("speech_rate", value.coerceIn(0.5f, 2.0f)).apply()
+
+    /** Reply language preference: "auto", "en" or "te". */
+    var replyLanguage: String
+        get() = CompanionPersona.codeOf(CompanionPersona.preferenceOf(prefs.getString("reply_language", "auto")))
+        set(value) = prefs.edit()
+            .putString("reply_language", CompanionPersona.codeOf(CompanionPersona.preferenceOf(value)))
+            .apply()
 
     /** False = push-to-talk, true = continuous listening (default). */
     var continuousListening: Boolean

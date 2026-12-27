@@ -48,6 +48,7 @@ import com.aura.ai.phone.PaymentApps
 import com.aura.ai.phone.PaymentPolicy
 import com.aura.ai.assistant.DateTimeFacts
 import com.aura.ai.phone.DailyBriefing
+import com.aura.ai.data.ConversationStore
 import com.aura.ai.phone.MemoryStore
 import com.aura.ai.phone.NotificationStore
 import com.aura.ai.phone.Reminders
@@ -230,6 +231,7 @@ class SettingsActivity : AppCompatActivity() {
             voiceRows.addView(row("Delete voice profile", "Delete") { confirmDeleteVoice() })
         }
         voiceRows.addView(row("Speech language", Names.language(settings.language)) { pickLanguage() })
+        voiceRows.addView(row("Reply language", Names.replyLanguage(settings.replyLanguage)) { pickReplyLanguage() })
         voiceRows.addView(row("Speech rate", String.format(Locale.US, "%.1f\u00D7", settings.speechRate)) { pickSpeechRate() })
         voiceRows.addView(toggleRow("Continuous listening", settings.continuousListening) { on ->
             settings.continuousListening = on
@@ -339,7 +341,7 @@ class SettingsActivity : AppCompatActivity() {
         assistantRows.addView(row("Personal memory", "${memory.all().size} saved") {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Personal memory")
-                .setMessage(memory.describeAll())
+                .setMessage(memory.describeTyped())
                 .setNeutralButton("Forget all") { _, _ -> memory.clear(); toast("Memory cleared"); render() }
                 .setPositiveButton("Close", null)
                 .show()
@@ -459,9 +461,26 @@ class SettingsActivity : AppCompatActivity() {
         privacyRows.addView(row("Personal memory", "${memory.all().size} saved") {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Delete personal memory")
-                .setMessage(memory.describeAll())
+                .setMessage(memory.describeTyped())
                 .setPositiveButton("Delete all") { _, _ -> memory.clear(); toast("Personal memory deleted"); render() }
                 .setNegativeButton("Cancel", null)
+                .show()
+        })
+        val conversationStore = ConversationStore(this)
+        privacyRows.addView(row("Conversation summary", if (conversationStore.summary().isBlank()) "Not saved" else "Saved") {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Conversation summary")
+                .setMessage(
+                    conversationStore.summary().ifBlank {
+                        "No saved conversation summary. Aura saves a short summary when a session ends, encrypted on this phone."
+                    }
+                )
+                .setNeutralButton("Delete") { _, _ ->
+                    conversationStore.clear()
+                    toast("Conversation summary deleted")
+                    render()
+                }
+                .setPositiveButton("Close", null)
                 .show()
         })
         privacyRows.addView(row("Voice profile", VoiceStore(this).let { if (it.hasProfile()) "Enrolled locally" else "Not enrolled" }) {
@@ -677,6 +696,15 @@ class SettingsActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun pickReplyLanguage() {
+        val codes = Names.replyLanguages.keys.toList()
+        val labels = Names.replyLanguages.values.toList()
+        pick("Reply language", labels, codes.indexOf(settings.replyLanguage).coerceAtLeast(0)) { i ->
+            settings.replyLanguage = codes[i]
+            toast("Replies will use ${labels[i]}")
+        }
     }
 
     private fun pickSpeechRate() {

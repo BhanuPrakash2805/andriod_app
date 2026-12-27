@@ -32,5 +32,13 @@ object Names {
 
     fun language(code: String): String = languages[code] ?: code
 
+    val replyLanguages = linkedMapOf(
+        "auto" to "Auto: match what I say",
+        "en" to "English",
+        "te" to "Telugu",
+    )
+
+    fun replyLanguage(code: String): String = replyLanguages[code] ?: replyLanguages.getValue("auto")
+
     val providers: List<ProviderKind> get() = ProviderKind.values().toList()
 }

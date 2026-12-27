@@ -20,8 +20,19 @@ import com.aura.ai.agent.FastPath
 import com.aura.ai.agent.StatusQuestion
 import com.aura.ai.agent.Telugu
 import com.aura.ai.agent.Words
+import com.aura.ai.companion.CompanionPersona
+import com.aura.ai.companion.ConversationOrchestrator
+import com.aura.ai.companion.LanguagePreference
+import com.aura.ai.companion.MemoryExtractor
+import com.aura.ai.companion.MemoryKind
+import com.aura.ai.companion.MemoryRecall
+import com.aura.ai.companion.MemorySafety
+import com.aura.ai.companion.MemoryStatus
+import com.aura.ai.companion.NameMatch
+import com.aura.ai.companion.SpeakerRole
 import com.aura.ai.ai.AIProvider
 import com.aura.ai.data.AppSettings
+import com.aura.ai.data.ConversationStore
 import com.aura.ai.data.SecretStore
 import com.aura.ai.diag.Timing
 import com.aura.ai.model.Dir
@@ -32,6 +43,7 @@ import com.aura.ai.phone.Contact as PhoneContact
 import com.aura.ai.phone.ContactMatch
 import com.aura.ai.phone.ContactReply
 import com.aura.ai.phone.ContactStore
+import com.aura.ai.phone.BriefingStore
 import com.aura.ai.phone.DailyBriefing
 import com.aura.ai.phone.DeviceActions
 import com.aura.ai.phone.MemoryStore
@@ -44,7 +56,7 @@ import com.aura.ai.voice.WakePhrase
 import com.aura.ai.vision.Horizontal
 import com.aura.ai.vision.VisionCommand
 import com.aura.ai.vision.VisionCommands
-import com.aura.ai.vision.VisionManager
+import com.aura.ai.vision.VisionSessionManager
 import com.aura.ai.vision.VisionMath
 import kotlinx.coroutines.CancellationException
 import java.text.SimpleDateFormat
@@ -60,19 +72,36 @@ class AssistantRouter(
     private val secrets: SecretStore,
     private val phone: () -> PhoneControl?,
     private val provider: () -> AIProvider?,
-    private val vision: () -> VisionManager?,
+    private val vision: () -> VisionSessionManager?,
     /** Speaks a reply and shows it in the floating panel/timeline. Called on the main thread. */
     private val answer: (String) -> Unit,
     private val log: (String) -> Unit,
     private val onStep: (String, String) -> Unit,
     private val stopSpeaking: () -> Unit,
+    /** Optional sentence streaming hooks. Null keeps one-shot answers. */
+    private val beginStream: (() -> Long?)? = null,
+    private val onSentence: ((Long, String) -> Boolean)? = null,
+    private val endStream: ((Long) -> Boolean)? = null,
+    /** Shows an answer that was already spoken sentence by sentence. */
+    private val showAnswer: ((String) -> Unit)? = null,
 ) {
     private sealed interface Pending {
         data class Reply(val text: String) : Pending
         data class HomeCity(val city: String) : Pending
         data class HomeCoords(val lat: Double, val lon: Double) : Pending
         data class Contact(val name: String, val number: String) : Pending
-        data class MemoryValue(val key: String, val value: String, val sensitive: Boolean) : Pending
+        data class MemoryValue(
+            val key: String,
+            val value: String,
+            val sensitive: Boolean,
+            val kind: MemoryKind? = null,
+            val status: MemoryStatus? = null,
+            val statusText: String? = null,
+            val source: String? = null,
+            val reviewAt: Long? = null,
+            val deadlineAt: Long? = null,
+            val savedReply: String = "Saved.",
+        ) : Pending
         data class Call(val target: String, val label: String, val direct: Boolean) : Pending
         data class LocationShare(val name: String, val number: String, val message: String) : Pending
         data class WhatsApp(val contact: PhoneContact, val number: String, val text: String) : Pending
@@ -83,6 +112,7 @@ class AssistantRouter(
         private set
     private var pending: Pending? = null
     private val memory = MemoryStore(context)
+    private val conversationStore = ConversationStore(context)
     private val contacts = ContactStore(context)
     private val device = DeviceActions(context)
     private val weather = WeatherService()
@@ -91,6 +121,7 @@ class AssistantRouter(
     private val search = SearchService()
     private val travel = TravelService { secrets.get("maps") }
     private val narrator = ScreenNarrator
+    private val conversation = ConversationOrchestrator()
     private var readCursor = 0
     private var newsShown = 0
     private var lastTrip: Trip? = null
@@ -102,17 +133,36 @@ class AssistantRouter(
         if (text.isNotBlank()) lastAnswer = text
     }
 
+    init {
+        conversation.restoreSummary(conversationStore.summary())
+    }
+
     fun reset() {
+        persistSummary()
         pending = null
+        conversation.clear()
         readCursor = 0
         newsShown = 0
         lastTrip = null
     }
 
-    private fun say(text: String) {
+    private fun persistSummary() {
+        if (conversation.history().none { it.role == SpeakerRole.USER }) return
+        val summary = conversation.sessionSummary()
+        if (summary.isNotBlank()) conversationStore.save(summary)
+    }
+
+    private fun rememberAura(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         lastAnswer = clean
+        conversation.noteAura(clean)
+    }
+
+    private fun say(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        rememberAura(clean)
         answer(clean)
     }
 
@@ -125,6 +175,8 @@ class AssistantRouter(
         }
         val t = raw.lowercase().replace(Regex("[?.!,;:]"), " ").replace(Regex("\\s+"), " ").trim()
         val latin = Telugu.toLatin(raw).lowercase().replace(Regex("[^a-z0-9:+ ]"), " ").replace(Regex("\\s+"), " ").trim()
+
+        conversation.noteUser(raw)
 
         // 1. Camera stop always works, even while waiting for yes/no.
         if (VisionCommands.parse(raw) == VisionCommand.Stop) {
@@ -239,6 +291,12 @@ class AssistantRouter(
         }
         Timing.record("intent_parse", parseStart)
 
+        // 4d. Warm companion replies for light chat that need no model.
+        conversation.localReply(raw)?.let { reply ->
+            say(reply)
+            return true
+        }
+
         // 5. Vision (camera) commands.
         val visionCommand = VisionCommands.parse(raw)
         if (visionCommand != null && visionCommand !is VisionCommand.Stop) {
@@ -259,6 +317,9 @@ class AssistantRouter(
             }
             return true
         }
+
+        // 5b. Follow-up questions reuse the recent camera view.
+        if (vision()?.answerFollowUp(raw) == true) return true
 
         // 5. Screen narration (accessibility).
         ScreenQueries.parse(raw)?.let { task ->
@@ -313,15 +374,44 @@ class AssistantRouter(
         }
 
         // 15. General knowledge and live information via search (+ provider when online).
-        if (SearchParse.looksLikeGeneralQuestion(raw) &&
+        // Resolve simple follow-up references from this session before asking anything.
+        conversation.unknownReferenceReply(raw)?.let { reply ->
+            say(reply)
+            return true
+        }
+        val resolved = conversation.resolve(raw)
+        if (SearchParse.looksLikeGeneralQuestion(resolved) &&
             !StatusQuestion.matches(raw) && !StatusQuestion.aboutTheAssistant(raw) &&
             !latin.contains("battery") && !latin.contains("storage") && !latin.contains("device") &&
             !latin.contains("installed apps") && !latin.contains("my screen")
         ) {
             val p = provider()
-            val reply = search.answer(raw, p)
+            val preference = CompanionPersona.preferenceOf(settings.replyLanguage)
+            val persona = CompanionPersona.instructions(
+                style = CompanionPersona.styleFor(raw),
+                language = CompanionPersona.languageFor(raw, preference),
+                context = conversation.contextForModel(),
+            )
+            val handle = beginStream?.invoke()
+            var streamed = false
+            var interrupted = false
+            val sentenceHook = onSentence
+            val emit: (suspend (String) -> Unit)? = if (handle != null && sentenceHook != null) {
+                { sentence: String ->
+                    if (sentenceHook.invoke(handle, sentence)) streamed = true else interrupted = true
+                }
+            } else null
+            val reply = search.answer(resolved, p, persona, emit)
+            val stillLive = handle?.let { token -> endStream?.invoke(token) ?: true } ?: true
+            if (!stillLive) interrupted = true
             val disclaimer = SearchParse.medicalLegalFinancial(latin)
-            say(reply + if (disclaimer != null) " $disclaimer" else "")
+            val full = reply + if (disclaimer != null) " $disclaimer" else ""
+            if (streamed || interrupted) {
+                rememberAura(full)
+                (showAnswer ?: answer)(full)
+            } else {
+                say(full)
+            }
             return true
         }
 
@@ -350,8 +440,19 @@ class AssistantRouter(
                 say("Saved ${p.name}'s number ending in ${p.number.takeLast(4)}.")
             }
             is Pending.MemoryValue -> {
-                memory.put(p.key, p.value, p.sensitive)
-                say("Saved.")
+                memory.put(
+                    key = p.key,
+                    value = p.value,
+                    sensitive = p.sensitive,
+                    kind = p.kind,
+                    status = p.status,
+                    statusText = p.statusText,
+                    source = p.source,
+                    reviewAt = p.reviewAt,
+                    deadlineAt = p.deadlineAt,
+                    confirmed = true,
+                )
+                say(p.savedReply)
             }
             is Pending.Call -> {
                 val result = if (p.target.filter { it.isDigit() }.length >= 6 && p.target.none { it.isLetter() })
@@ -437,11 +538,136 @@ class AssistantRouter(
     // ---- memory ----
 
     private suspend fun handleMemory(raw: String, latin: String): Boolean {
+        if (handleConversationMemory(latin)) return true
+        if (latin in setOf(
+                "what should i focus on today", "what should i focus on", "what is my focus today",
+                "what should i do today", "what should i work on today", "what is my priority today",
+                "what is my top priority today",
+            )
+        ) {
+            say(memory.focusToday())
+            return true
+        }
+        if (latin in setOf(
+                "what are my pending tasks", "what tasks are pending", "what are my tasks", "my tasks",
+                "pending tasks", "what is pending", "what s pending", "what do i have pending",
+                "any pending tasks", "list my tasks", "show my tasks",
+            )
+        ) {
+            say(memory.describePendingTasks())
+            return true
+        }
+        if (latin in setOf(
+                "what is happening with my project", "what s happening with my project",
+                "what is my project status", "my project status", "give me my work updates",
+                "my work updates", "what are my projects", "what is happening with the project",
+            )
+        ) {
+            say(memory.describeProjects())
+            return true
+        }
+        val decideMatch = Regex("^what did i decide (?:about|on|for) (.+)$").find(latin)
+        if (decideMatch != null) {
+            val query = decideMatch.groupValues[1].trim()
+            val decision = memory.projectDecision(query)
+            if (decision == null) say(MemoryRecall.honestMissing()) else say("You saved: ${decision.value}.")
+            return true
+        }
+        if (latin in setOf("what did i decide", "what was my decision", "what did we decide")) {
+            val decision = memory.projectDecision("")
+            if (decision == null) say(MemoryRecall.honestMissing()) else say("You saved: ${decision.value}.")
+            return true
+        }
+        val projectStatusMissing = Regex("^(?:please )?(?:update|change|set) (?:my )?project status$").find(latin)
+            ?: Regex("^(?:please )?(?:update|change|set) (.+?) project status$").find(latin)
+        if (projectStatusMissing != null) {
+            val query = projectStatusMissing.groupValues[1].trim()
+            when (memory.findProject(query)) {
+                is NameMatch.Found -> say("What is the new status for your project? Say update my project status to, and then the new status.")
+                is NameMatch.Ambiguous -> say("I found more than one saved project matching that. Please say the full project name.")
+                else -> say(if (query.isEmpty()) "I don't have a saved project yet. Say remember my project is ... first." else "I couldn't find a saved project called $query.")
+            }
+            return true
+        }
+        val namedStatus = Regex("^(?:please )?(?:update|change|set) (?:my )?(.+?) project status (?:to|as) (.+)$").find(latin)
+        val genericStatus = Regex("^(?:please )?(?:update|change|set) (?:my )?project status (?:to|as) (.+)$").find(latin)
+            ?: Regex("^(?:please )?(?:update|change|set) (?:my )?project (?:to|as) (.+)$").find(latin)
+        if (namedStatus != null || genericStatus != null) {
+            val query = namedStatus?.groupValues?.get(1)?.trim().orEmpty()
+            val newStatus = (namedStatus?.groupValues?.get(2) ?: genericStatus!!.groupValues[1]).trim()
+            if (MemorySafety.looksLikeSecret(newStatus)) {
+                say(MemorySafety.refusal())
+                return true
+            }
+            val target = when (val found = memory.findProject(query)) {
+                is NameMatch.Found -> found.item
+                is NameMatch.Ambiguous -> {
+                    say("I found more than one saved project matching $query. Please say the full project name.")
+                    return true
+                }
+                else -> {
+                    say(if (query.isEmpty()) "I don't have a saved project yet. Say remember my project is ... first." else "I couldn't find a saved project called $query.")
+                    return true
+                }
+            }
+            pending = Pending.MemoryValue(
+                target.key, target.value, target.sensitive,
+                kind = MemoryKind.PROJECT,
+                status = MemoryStatus.fromText(newStatus),
+                statusText = newStatus,
+                source = target.source,
+                savedReply = "Saved. Project status is $newStatus.",
+            )
+            say("Should I change the project status to $newStatus? Say yes or no.")
+            return true
+        }
+        val latestComplete = Regex("^(?:please )?(?:(?:complete|finish|done) (?:this |that |the |my )?task|(?:mark|set|update) (?:this |that |the |my )?task(?: as)? (?:done|completed?|finished))$").matches(latin)
+        val completeMatch = Regex("^(?:please )?(?:mark|set|update) (?:my )?(?:task )?(.+?) (?:as )?(?:done|completed?|finished)$").find(latin)
+            ?: Regex("^(?:please )?(?:complete|finish) task (?:called |named |to )?(.+)$").find(latin)
+        if (latestComplete || completeMatch != null) {
+            val query = if (latestComplete) "" else completeMatch!!.groupValues[1].trim()
+            val target = when (val found = memory.findPendingTask(query)) {
+                is NameMatch.Found -> found.item
+                is NameMatch.Ambiguous -> {
+                    say("I found more than one pending task matching that. Please say the full task name.")
+                    return true
+                }
+                else -> null
+            }
+            if (target == null) say("I don't have a pending task matching that.")
+            else {
+                pending = Pending.MemoryValue(
+                    target.key, target.value, target.sensitive,
+                    kind = MemoryKind.TASK,
+                    status = MemoryStatus.DONE,
+                    statusText = "done",
+                    source = target.source,
+                    savedReply = "Marked as done.",
+                )
+                say("Should I mark ${target.value} as done? Say yes or no.")
+            }
+            return true
+        }
+        val forgetTaskMatch = Regex("^(?:please )?(?:forget|delete|remove) (?:the |that |this |my )?task(?: (?:called |named |about |to )?(.+))?$").find(latin)
+        if (forgetTaskMatch != null) {
+            val query = forgetTaskMatch.groupValues[1].trim()
+            val removed = memory.forgetTask(query)
+            say(if (removed > 0) "I forgot that task." else "I couldn't find that task in my memory.")
+            return true
+        }
+        val recallPrefix = recallPrefixes.firstOrNull { latin.startsWith(it) }
+        if (recallPrefix != null) {
+            val query = latin.removePrefix(recallPrefix).trim()
+            val fact = memory.recall(query)
+            if (fact == null) say(MemoryRecall.honestMissing())
+            else say("You saved: ${fact.value}.")
+            return true
+        }
         if (latin.contains("what do you remember") || latin.contains("what have you remembered") ||
             latin == "my memory" || latin == "show my memory" || latin == "what you remember" ||
             latin.contains("gurtu em undi") || latin.contains("memory lo em undi")
         ) {
-            say(memory.describeAll())
+            say(memory.describeTyped())
             return true
         }
         if (latin == "forget everything" || latin == "forget all memory" || latin == "clear my memory" ||
@@ -464,6 +690,31 @@ class AssistantRouter(
             ?: Regex("^(?:please )?change my saved location to (.+)$").find(latin)
         if (changeLocation != null) {
             return prepareHome(changeLocation.groupValues[1].trim())
+        }
+        val editMatch = editPatterns.firstNotNullOfOrNull { it.find(latin) }
+        if (editMatch != null) {
+            val what = editMatch.groupValues[1].trim()
+            val value = editMatch.groupValues[2].trim()
+            if (MemorySafety.looksLikeSecret(value)) {
+                say(MemorySafety.refusal())
+                return true
+            }
+            val existing = memory.recall(what)
+            if (existing == null) {
+                say("I don't have that in my saved memory. Say remember it first.")
+                return true
+            }
+            pending = Pending.MemoryValue(existing.key, value, existing.sensitive || MemorySafety.isSensitive(value))
+            say("Should I change ${existing.key.replace('_', ' ')} to $value? Say yes or no.")
+            return true
+        }
+        if (Regex("^(?:please )?remember (?:this|that|what i just said)$").matches(latin)) {
+            val previous = conversation.previousUserText(raw)?.trim().orEmpty()
+            if (previous.isEmpty() || previous.length < 3) {
+                say("What should I remember? Tell me the fact or task, then say remember this.")
+                return true
+            }
+            return prepareRemember(previous, "conversation")
         }
         val remember = Regex("^(?:please )?remember (?:that )?(.+)$").find(latin) ?: return false
         var rest = remember.groupValues[1].trim()
@@ -490,13 +741,91 @@ class AssistantRouter(
 
         // Generic memory.
         val sentence = rest.trim()
-        if (sentence.isEmpty() || sentence == "this") {
+        return prepareRemember(sentence, "user")
+    }
+
+    /** Builds a typed record and asks the user to confirm it before saving. */
+    private fun prepareRemember(sentence: String, source: String): Boolean {
+        val clean = sentence.trim()
+        if (clean.isEmpty() || clean == "this" || clean == "that") {
             say("What should I remember? For example: remember my home is in Vijayawada.")
             return true
         }
-        val key = memory.normalizeKey(sentence.split(" ").take(3).joinToString(" ")).ifEmpty { "note" }
-        pending = Pending.MemoryValue(key, sentence, sensitive = false)
-        say("Should I remember that: $sentence? Say yes or no.")
+        if (MemorySafety.looksLikeSecret(clean)) {
+            say(MemorySafety.refusal())
+            return true
+        }
+        val extracted = MemoryExtractor.extract(clean, ZonedDateTime.now())
+        val sensitive = MemorySafety.isSensitive(clean)
+        pending = Pending.MemoryValue(
+            key = extracted.key,
+            value = extracted.value,
+            sensitive = sensitive,
+            kind = extracted.kind,
+            status = extracted.status,
+            statusText = extracted.statusText,
+            source = source,
+            reviewAt = extracted.reviewAt,
+            deadlineAt = extracted.deadlineAt,
+        )
+        say(
+            if (sensitive) MemorySafety.consentPrompt(clean)
+            else "Should I remember this ${extracted.kind.label()}: $clean? Say yes or no."
+        )
+        return true
+    }
+
+    private val recallPrefixes = listOf(
+        "what do you remember about my ",
+        "what do you know about my ",
+        "what did i tell you about my ",
+        "what did i tell you about ",
+        "what did i say about my ",
+        "do you remember my ",
+        "do you remember ",
+        "what is my ",
+        "what was my ",
+        "what s my ",
+    )
+
+    private val editPatterns = listOf(
+        Regex("^(?:please )?(?:change|update|edit) (?:my )?saved (.+?) (?:to|as) (.+)$"),
+        Regex("^(?:please )?(?:change|update|edit) memory (?:of |about |for )?(.+?) (?:to|as) (.+)$"),
+    )
+
+    /** Saved conversation summary: review and delete. No content is invented. */
+    private fun handleConversationMemory(latin: String): Boolean {
+        if (latin == "forget our last conversation" || latin == "forget our conversation" ||
+            latin == "clear conversation memory" || latin == "delete conversation memory" ||
+            latin == "clear the conversation summary" || latin == "forget the conversation summary" ||
+            latin == "delete the conversation summary" || latin == "forget conversation summary"
+        ) {
+            conversationStore.clear()
+            conversation.restoreSummary("")
+            say("I forgot the saved conversation summary.")
+            return true
+        }
+        val asksYesterday = latin.contains("yesterday")
+        val askSummary = latin == "what did we talk about" || latin == "what did we talk about last time" ||
+            latin == "what did we talk about earlier" || latin == "what we talked about last time" ||
+            latin.contains("last conversation") || latin.contains("previous conversation") ||
+            latin.contains("conversation summary") || latin == "what did we discuss last time" ||
+            latin == "what did we discuss" || latin in setOf(
+                "what were we discussing yesterday", "what were we talking about yesterday",
+                "what did we talk about yesterday", "what did we discuss yesterday",
+            )
+        if (!askSummary) return false
+        val saved = conversationStore.summary()
+        if (saved.isBlank()) {
+            say("I don't have a saved summary of an earlier conversation.")
+        } else {
+            val at = conversationStore.savedAt()
+            val whenSaved = if (at > 0) {
+                " Saved on ${SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH).format(Date(at))}."
+            } else ""
+            val caveat = if (asksYesterday) " I keep only one short summary, so I can't confirm it was yesterday." else ""
+            say("From our last conversation: $saved.$whenSaved$caveat")
+        }
         return true
     }
 
@@ -646,7 +975,15 @@ class AssistantRouter(
                 say(info.ifBlank { "This is a ${Build.MANUFACTURER} ${Build.MODEL} running Android ${Build.VERSION.RELEASE}." })
             }
             is DeviceCommand.Flashlight -> say(device.setFlashlight(cmd.on))
-            DeviceCommand.DailyBriefing -> say(DailyBriefing.build(context, settings))
+            DeviceCommand.DailyBriefing -> {
+                val saved = BriefingStore(context).pending()
+                if (saved != null && saved.text.isNotBlank()) {
+                    BriefingStore(context).clear()
+                    say("Your saved briefing. ${saved.text}")
+                } else {
+                    say(DailyBriefing.build(context, settings))
+                }
+            }
             DeviceCommand.HealthCheck -> say(buildHealthReport())
             is DeviceCommand.FindContact -> return handleFindContact(cmd.name)
             is DeviceCommand.Reply -> {
@@ -728,7 +1065,10 @@ class AssistantRouter(
         when (val match = contacts.search(query)) {
             ContactMatch.NoPermission -> say("Allow contacts permission in Aura settings so I can search contacts.")
             ContactMatch.NotFound -> say("I couldn't find a contact named $query.")
-            is ContactMatch.Found -> say(ContactReply.spoken(query, match.contacts))
+            is ContactMatch.Found -> {
+                match.contacts.firstOrNull()?.let { conversation.notePerson(it.name) }
+                say(ContactReply.spoken(query, match.contacts))
+            }
         }
         return true
     }
@@ -952,6 +1292,7 @@ class AssistantRouter(
                 }
                 lastTrip = Trip(query.from, from, query.to, to)
                 lastRouteMode = query.mode
+                conversation.notePlace(to.name)
                 say(routeSummary(from, to, query.mode))
             }
             is TravelQuery.FromHere -> {
@@ -975,6 +1316,7 @@ class AssistantRouter(
                 }
                 lastTrip = Trip(origin.name, origin, query.to, to)
                 lastRouteMode = query.mode
+                conversation.notePlace(to.name)
                 say(routeSummary(origin, to, query.mode))
             }
             is TravelQuery.Nearby -> {
@@ -990,6 +1332,7 @@ class AssistantRouter(
                     say("I couldn't find a nearby $label right now. This depends on map data and internet.")
                 } else {
                     val first = places.first()
+                    conversation.notePlace(first.first)
                     val more = places.drop(1).take(2).joinToString(". ") { "${it.first}, ${TravelMath.formatKm(it.second * 1000)} away" }
                     val tail = if (more.isNotBlank()) " Others: $more." else ""
                     val source = if (secrets.get("maps").isNotBlank()) "Source Google Places." else "Source OpenStreetMap."

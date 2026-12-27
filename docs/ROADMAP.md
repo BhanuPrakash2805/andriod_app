@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Architecture migration plan (revised, plan only, not started): `docs/ARCHITECTURE.md`.
+
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Clone and audit both repositories, comparison report | Done — `docs/PHASE0_AUDIT.md` |
