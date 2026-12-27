@@ -33,6 +33,13 @@ import com.aura.ai.agent.AppMatch
 import com.aura.ai.agent.Hearing
 import com.aura.ai.agent.Phase
 import com.aura.ai.agent.Pilot
+import com.aura.ai.app.di.AppContainer
+import com.aura.ai.core.contract.CountKey
+import com.aura.ai.core.contract.EventCode
+import com.aura.ai.core.contract.SpanOutcome
+import com.aura.ai.core.contract.StageCode
+import com.aura.ai.core.diag.Diagnostics
+import com.aura.ai.core.diag.TraceContext
 import com.aura.ai.ai.AIProvider
 import com.aura.ai.ai.ProviderFactory
 import com.aura.ai.assistant.AssistantRouter
@@ -111,6 +118,9 @@ class AuraService : AccessibilityService() {
     private var wakeForeground = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var catalogReceiver: BroadcastReceiver? = null
+    private val app: AppContainer by lazy { AppContainer.from(this) }
+    private val diagnostics: Diagnostics by lazy { app.newDiagnostics(SessionBusDiagnosticsSink()) }
+    private var sessionTrace: TraceContext? = null
 
     /** One warm TTS engine for sessions and reminders; avoids rebuilding it every session. */
     private fun voiceEngine(
@@ -178,7 +188,7 @@ class AuraService : AccessibilityService() {
         payments = PaymentApps.policy(this)
         instance = this
         SessionBus.serviceConnected.value = true
-        Timing.clock = { SystemClock.elapsedRealtimeNanos() }
+        Timing.clock = { app.monotonicClock.nowNs() }
         Timing.sink = { stage, ms ->
             val line = Timing.format(stage, ms)
             SessionBus.add(line)
@@ -273,17 +283,17 @@ class AuraService : AccessibilityService() {
     fun debugRun(text: String) {
         if (!BuildConfig.DEBUG || text.isBlank()) return
         val hands = phone ?: AccessibilityPhone(this, payments, ::stopSession, ::turnOffAccess).also { phone = it }
-        val settings = AppSettings(this)
+        val settings = app.settings
         val commandRouter = router ?: AssistantRouter(
             context = this,
             settings = settings,
-            secrets = SecretStore(this),
+            secrets = app.secrets,
             phone = { phone },
             provider = { activeProvider },
             vision = { visionManager },
             answer = { reply ->
                 SessionBus.reply.value = reply
-                SessionBus.add("Answer: ${reply.take(300)}")
+                SessionBus.add("Answer delivered (${reply.length} chars)")
             },
             log = { SessionBus.add(it) },
             onStep = { what, detail -> SessionBus.step(what, detail) },
@@ -292,15 +302,22 @@ class AuraService : AccessibilityService() {
         val sessionScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { scope = it }
         sessionScope.launch {
             val start = Timing.mark()
+            val trace = sessionTrace ?: diagnostics.startTrace()
+            val routeMark = diagnostics.startStage(trace, StageCode.LOCAL_ROUTE)
             val handled = try {
                 if (text == "__clear_whatsapp_draft") hands.debugClearWhatsAppDraft()
                 else commandRouter.handle(text)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                SessionBus.add("Command error: ${e.message}")
+                SessionBus.add("Command error (${e.javaClass.simpleName})")
                 false
             }
+            diagnostics.finishStage(
+                trace,
+                routeMark,
+                if (handled) SpanOutcome.HANDLED else SpanOutcome.NOT_HANDLED,
+            )
             Timing.record("local_route", start)
             val reply = commandRouter.lastAnswer
             val replyKind = when {
@@ -325,14 +342,14 @@ class AuraService : AccessibilityService() {
     /** Called when the app is opened or settings changed: start/stop the offline wake loop. */
     fun syncWakeMode() {
         if (SessionBus.running.value || disabling) return
-        val settings = AppSettings(this)
-        if (settings.wakeWordEnabled && VoiceStore(this).hasProfile() && audioAllowed()) startWakeMode()
+        val settings = app.settings
+        if (settings.wakeWordEnabled && app.voiceStore.hasProfile() && audioAllowed()) startWakeMode()
         else stopWakeMode()
     }
 
     private fun startWakeMode() {
         if (wakeLoop != null || disabling) return
-        if (!audioAllowed() || !VoiceStore(this).hasProfile()) return
+        if (!audioAllowed() || !app.voiceStore.hasProfile()) return
         try {
             showWakeNotification()
         } catch (e: Exception) {
@@ -395,8 +412,8 @@ class AuraService : AccessibilityService() {
             turnOffAccess()
             return "Close excluded apps before starting Aura AI"
         }
-        val settings = AppSettings(this)
-        if (settings.voiceVerification && !wakeVerified && !VoiceStore(this).hasProfile()) {
+        val settings = app.settings
+        if (settings.voiceVerification && !wakeVerified && !app.voiceStore.hasProfile()) {
             return "Enroll your voice in Aura settings first"
         }
         val secrets = SecretStore(this)
@@ -406,7 +423,7 @@ class AuraService : AccessibilityService() {
                 else -> "Add your ${settings.provider.label} API key in Settings, or switch to Local mode"
             }
         val (mainProvider, backupProvider) = providers
-        val usage = UsageStore(this)
+        val usage = app.usage
 
         stopWakeLoopOnly(waitForRelease = true)
         warmTts?.quiet()
@@ -535,7 +552,7 @@ class AuraService : AccessibilityService() {
         )
         router = commandRouter
 
-        val history = CommandHistory(this)
+        val history = app.history
         fun heardSpeech() {
             activity.speech(SystemClock.elapsedRealtime())
             statusOverlay.keepScreenOn(true)
@@ -570,13 +587,23 @@ class AuraService : AccessibilityService() {
                 } else {
                     sessionScope.launch {
                         val routeStart = Timing.mark()
+                        val trace = sessionTrace
+                        val routeMark = trace?.let { diagnostics.startStage(it, StageCode.LOCAL_ROUTE) }
                         val handled = try {
                             commandRouter.handle(clean, also)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            SessionBus.add("Command error: ${e.message}")
+                            SessionBus.add("Command error (${e.javaClass.simpleName})")
                             false
+                        }
+                        if (trace != null && routeMark != null) {
+                            diagnostics.finishStage(
+                                trace,
+                                routeMark,
+                                if (handled) SpanOutcome.HANDLED else SpanOutcome.NOT_HANDLED,
+                                mapOf(CountKey.ALTERNATIVE_COUNT to also.size),
+                            )
                         }
                         Timing.record("local_route", routeStart)
                         if (handled) {
@@ -678,6 +705,9 @@ class AuraService : AccessibilityService() {
         }
 
         SessionBus.running.value = true
+        val trace = diagnostics.startTrace()
+        sessionTrace = trace
+        diagnostics.event(trace, EventCode.SESSION_STARTED, SpanOutcome.OK)
         SessionBus.add(
             "Session started with ${mainProvider.displayName}" +
                 (backupProvider?.let { ", backup ${it.displayName}" } ?: "") +
@@ -703,7 +733,7 @@ class AuraService : AccessibilityService() {
         }
         router?.rememberAnswer(t)
         SessionBus.reply.value = t
-        SessionBus.add("Answer: ${t.take(300)}")
+        SessionBus.add("Answer delivered (${t.length} chars)")
         overlay?.updateReply(t)
         overlay?.update(AgentStatus(Phase.ACTING, "Answer", t.take(140)))
         SessionBus.step("Answered", t.take(160))
@@ -726,7 +756,7 @@ class AuraService : AccessibilityService() {
             SessionBus.captureActive.value,
             active,
         )
-        val settings = AppSettings(this)
+        val settings = app.settings
         if (active) {
             try {
                 startForeground(
@@ -760,8 +790,8 @@ class AuraService : AccessibilityService() {
                 return@post
             }
             SessionBus.reply.value = t
-            SessionBus.add("Spoken: ${t.take(250)}")
-            val settings = AppSettings(this)
+            SessionBus.add("Spoken outside session (${t.length} chars)")
+            val settings = app.settings
             val sp = voiceEngine(
                 settings.language,
                 settings.speechRate,
@@ -814,6 +844,8 @@ class AuraService : AccessibilityService() {
         overlay = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         SessionBus.running.value = false
+        sessionTrace?.let { diagnostics.event(it, EventCode.SESSION_STOPPED, SpanOutcome.OK) }
+        sessionTrace = null
         SessionBus.micActive.value = false
         SessionBus.cameraActive.value = false
         SessionBus.reply.value = ""

@@ -37,6 +37,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.aura.ai.BuildConfig
 import com.aura.ai.R
+import com.aura.ai.app.di.AppContainer
 import com.aura.ai.ai.AiModels
 import com.aura.ai.ai.ProviderFactory
 import com.aura.ai.data.AppSettings
@@ -64,6 +65,8 @@ import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
 
+    private val app: AppContainer by lazy { AppContainer.from(this) }
+
     private lateinit var settings: AppSettings
     private lateinit var secrets: SecretStore
     private lateinit var usage: UsageStore
@@ -89,11 +92,11 @@ class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
-        settings = AppSettings(this)
-        secrets = SecretStore(this)
-        usage = UsageStore(this)
-        history = CommandHistory(this)
-        memory = MemoryStore(this)
+        settings = app.settings
+        secrets = app.secrets
+        usage = app.usage
+        history = app.history
+        memory = app.memory
         setupRows = findViewById(R.id.setup_rows)
         aiRows = findViewById(R.id.ai_rows)
         voiceRows = findViewById(R.id.voice_rows)
@@ -216,7 +219,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun renderVoice() {
         voiceRows.removeAllViews()
-        val store = VoiceStore(this)
+        val store = app.voiceStore
         voiceRows.addView(toggleRow("Wake word \"Hey Aura\"", settings.wakeWordEnabled) { on ->
             settings.wakeWordEnabled = on
             AuraService.instance?.syncWakeMode()
@@ -466,7 +469,7 @@ class SettingsActivity : AppCompatActivity() {
                 .setNegativeButton("Cancel", null)
                 .show()
         })
-        val conversationStore = ConversationStore(this)
+        val conversationStore = app.conversationStore
         privacyRows.addView(row("Conversation summary", if (conversationStore.summary().isBlank()) "Not saved" else "Saved") {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Conversation summary")
@@ -483,8 +486,8 @@ class SettingsActivity : AppCompatActivity() {
                 .setPositiveButton("Close", null)
                 .show()
         })
-        privacyRows.addView(row("Voice profile", VoiceStore(this).let { if (it.hasProfile()) "Enrolled locally" else "Not enrolled" }) {
-            if (VoiceStore(this).hasProfile()) confirmDeleteVoice() else enrollVoice()
+        privacyRows.addView(row("Voice profile", app.voiceStore.let { if (it.hasProfile()) "Enrolled locally" else "Not enrolled" }) {
+            if (app.voiceStore.hasProfile()) confirmDeleteVoice() else enrollVoice()
         })
         privacyRows.addView(row("Clear screenshots", "None saved") {
             if (SessionBus.running.value) {

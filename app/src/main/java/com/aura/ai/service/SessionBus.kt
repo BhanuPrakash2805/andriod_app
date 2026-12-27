@@ -7,6 +7,7 @@
 package com.aura.ai.service
 
 import com.aura.ai.agent.AgentStatus
+import com.aura.ai.core.diag.Redaction
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,7 +39,7 @@ object SessionBus {
     }
 
     fun add(line: String) {
-        val entry = "${time.format(Date())}  $line"
+        val entry = "${time.format(Date())}  ${Redaction.scrub(line)}"
         log.value = (log.value + entry).takeLast(120)
     }
 
