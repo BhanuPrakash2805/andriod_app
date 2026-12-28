@@ -17,6 +17,21 @@ android {
         versionName = "2.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
     }
 
+    // Optional: build one APK for a single ABI, for phone downloads.
+    // Use: ./gradlew assembleDebug -PabiOnly=arm64-v8a
+    // Without the flag, the build is a universal APK (all ABIs), as before.
+    val abiOnly = providers.gradleProperty("abiOnly").orNull
+    if (abiOnly != null) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include(abiOnly)
+                isUniversalApk = false
+            }
+        }
+    }
+
     val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
     signingConfigs {
         if (keystorePath != null) {
@@ -62,6 +77,8 @@ dependencies {
     // On-device vision models (bundled, no Play Services download needed for inference).
     implementation("com.google.mlkit:object-detection:17.0.2")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // On-device speech recognition engine (Apache-2.0). Models are installed separately.
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

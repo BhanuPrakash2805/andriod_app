@@ -379,6 +379,7 @@ class StorageCompatibilityTest {
         assertTrue(s.wakeWordEnabled)
         assertTrue(s.voiceVerification)
         assertFalse(s.cloudVisionConsent)
+        assertFalse(s.cloudSpeechConsent)
         assertTrue(s.obstacleModeAllowed)
         assertFalse(s.dailyBriefingEnabled)
         assertEquals("08:00", s.dailyBriefingTime)
@@ -415,6 +416,7 @@ class StorageCompatibilityTest {
                 "wake_enabled" to false,
                 "voice_verify" to false,
                 "cloud_vision" to true,
+                "cloud_speech" to true,
                 "briefing_enabled" to true,
                 "briefing_time" to "09:15",
                 "quiet_start" to "23:00",
@@ -436,6 +438,7 @@ class StorageCompatibilityTest {
         assertFalse(s.wakeWordEnabled)
         assertFalse(s.voiceVerification)
         assertTrue(s.cloudVisionConsent)
+        assertTrue(s.cloudSpeechConsent)
         assertTrue(s.dailyBriefingEnabled)
         assertEquals("09:15", s.dailyBriefingTime)
         assertEquals("23:00", s.quietStart)
@@ -544,6 +547,7 @@ class StorageCompatibilityTest {
             SettingsKeys.WAKE_ENABLED to "wake_enabled",
             SettingsKeys.VOICE_VERIFY to "voice_verify",
             SettingsKeys.CLOUD_VISION to "cloud_vision",
+            SettingsKeys.CLOUD_SPEECH to "cloud_speech",
             SettingsKeys.OBSTACLE_ALLOWED to "obstacle_allowed",
             SettingsKeys.BRIEFING_ENABLED to "briefing_enabled",
             SettingsKeys.BRIEFING_TIME to "briefing_time",

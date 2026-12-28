@@ -9,5 +9,13 @@
                 <action android:name="com.aura.ai.DEBUG_COMMAND" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".diag.DebugAudioPlayer"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.aura.ai.DEBUG_PLAY" />
+                <action android:name="com.aura.ai.DEBUG_PLAY_STOP" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

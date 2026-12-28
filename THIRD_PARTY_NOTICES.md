@@ -77,4 +77,16 @@ ML Kit Object Detection bundled 17.0.2 and ML Kit Text Recognition bundled 16.0.
 Test dependencies: JUnit 4.13.2, org.json 20240303, OkHttp MockWebServer 4.12.0,
 kotlinx-coroutines-test 1.9.0.
 
+On-device speech: sherpa-onnx 2.0.4 (`com.github.k2-fsa.sherpa-onnx:sherpa-onnx`, JitPack),
+Apache-2.0, https://github.com/k2-fsa/sherpa-onnx — includes ONNX Runtime native libraries
+(MIT). Speech models are not bundled in the APK; they are installed in the app's
+`speech-models/` folder and keep their own licenses:
+
+- Telugu-English: AI4Bharat IndicConformer Telugu (int8) via
+  `csndhanasekar/sherpa-onnx-indicconformer-te-int8`, MIT, 138 MB (model 137,563,720 bytes +
+tokens).
+- English (India): streaming zipformer Indian English (int8) via
+  `Akshatkasera007/STT-streaming-zipformer-indian-en`, Apache-2.0, 70 MB (encoder 70,097,963
+  bytes + decoder + joiner + tokens).
+
 No ChatGPT, Skydive, Joyride or OpenRouter authentication code is included.

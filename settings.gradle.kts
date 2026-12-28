@@ -13,6 +13,8 @@ dependencyResolutionManagement {
         google()
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
+        // sherpa-onnx on-device speech engine.
+        maven("https://jitpack.io")
     }
 }
 rootProject.name = "Aura AI"

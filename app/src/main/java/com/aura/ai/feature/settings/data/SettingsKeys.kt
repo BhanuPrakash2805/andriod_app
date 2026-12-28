@@ -33,6 +33,7 @@ object SettingsKeys {
     const val WAKE_ENABLED = "wake_enabled"
     const val VOICE_VERIFY = "voice_verify"
     const val CLOUD_VISION = "cloud_vision"
+    const val CLOUD_SPEECH = "cloud_speech"
     const val OBSTACLE_ALLOWED = "obstacle_allowed"
     const val BRIEFING_ENABLED = "briefing_enabled"
     const val BRIEFING_TIME = "briefing_time"

@@ -36,6 +36,7 @@ interface SettingsRepository {
     var wakeWordEnabled: Boolean
     var voiceVerification: Boolean
     var cloudVisionConsent: Boolean
+    var cloudSpeechConsent: Boolean
     var obstacleModeAllowed: Boolean
     var dailyBriefingEnabled: Boolean
     var dailyBriefingTime: String

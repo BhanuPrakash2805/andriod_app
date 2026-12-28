@@ -1,7 +1,9 @@
 package com.aura.ai
 
 import com.aura.ai.agent.ListenMode
-import com.aura.ai.agent.ListenMode.Mode
+import com.aura.ai.agent.ListenMode.Action
+import com.aura.ai.agent.ListenMode.Failure
+import com.aura.ai.agent.ListenMode.Provider
 import com.aura.ai.agent.Pilot
 import com.aura.ai.model.Brief
 import com.aura.ai.model.Element
@@ -25,23 +27,29 @@ import org.junit.Test
 class AlsoHeardTest {
 
     @Test fun noInternetSwitchesToOfflineOnlyWhenThePhoneHasIt() {
-        assertEquals(Mode.OFFLINE, ListenMode.afterError(Mode.ONLINE, 2, offlineAvailable = true))
-        assertEquals(Mode.OFFLINE, ListenMode.afterError(Mode.ONLINE, 11, offlineAvailable = true))
-        assertNull(ListenMode.afterError(Mode.ONLINE, 2, offlineAvailable = false))
-        assertNull(ListenMode.afterError(Mode.ONLINE, 7, offlineAvailable = true))
+        assertEquals(
+            Action.SwitchProvider(Provider.LOCAL),
+            ListenMode.actionFor(Provider.CLOUD, Failure.NETWORK, hasInternet = false, cloudConsent = true,
+                localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English"),
+        )
+        assertTrue(
+            ListenMode.actionFor(Provider.CLOUD, Failure.NETWORK, hasInternet = false, cloudConsent = true,
+                localModelSupported = true, localModelInstalled = false, languageName = "Telugu-English") is Action.Stop,
+        )
+        assertEquals(
+            Action.Retry(500),
+            ListenMode.actionFor(Provider.CLOUD, Failure.OTHER, hasInternet = true, cloudConsent = true,
+                localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English"),
+        )
     }
 
-    @Test fun aMissingLanguagePackGoesBackOnline() {
-        assertEquals(Mode.ONLINE, ListenMode.afterError(Mode.OFFLINE, 13, offlineAvailable = true))
-        assertTrue(ListenMode.packMissing(12))
-        assertFalse(ListenMode.packMissing(2))
-        assertNull(ListenMode.afterError(Mode.OFFLINE, 2, offlineAvailable = true))
-    }
-
-    @Test fun onlineIsTriedAgainAfterAMinute() {
-        assertFalse(ListenMode.retryOnline(Mode.OFFLINE, 1_000, 30_000))
-        assertTrue(ListenMode.retryOnline(Mode.OFFLINE, 1_000, 61_000))
-        assertFalse(ListenMode.retryOnline(Mode.ONLINE, 1_000, 99_000))
+    @Test fun aMissingLanguagePackStopsCleanlyOnDevice() {
+        val action = ListenMode.actionFor(Provider.LOCAL, Failure.LANGUAGE_PACK, hasInternet = true, cloudConsent = false,
+            localModelSupported = true, localModelInstalled = true, languageName = "Telugu")
+        assertTrue(action is Action.Stop)
+        val cloud = ListenMode.actionFor(Provider.CLOUD, Failure.LANGUAGE_PACK, hasInternet = true, cloudConsent = true,
+            localModelSupported = true, localModelInstalled = true, languageName = "Telugu")
+        assertTrue(cloud is Action.Stop)
     }
 
     @Test fun theBriefShowsOtherGuessesOnlyWhenThereAreSome() {

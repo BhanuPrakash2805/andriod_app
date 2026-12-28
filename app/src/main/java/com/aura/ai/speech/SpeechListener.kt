@@ -1,21 +1,24 @@
 package com.aura.ai.speech
 
 import android.content.Context
-import android.content.Intent
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.aura.ai.agent.LanguageGuess
 import com.aura.ai.agent.ListenMode
 import com.aura.ai.agent.SpeechLanguage
-import com.aura.ai.diag.Timing
+import com.aura.ai.ui.Names
 
 /**
- * Listens continuously with Android's own speech recognizer. Each sentence arrives as a stream
- * of partial transcripts, then one final transcript; listening then starts again by itself.
+ * Coordinates speech recognition for one session. It picks one provider at the start from the
+ * settings and the network state (See [ListenMode]):
+ * - online (cloud) speech when the user allowed it and the internet works,
+ * - otherwise the on-device sherpa-onnx model for the chosen language.
+ *
+ * The provider is not switched back and forth. Only recoverable errors are retried, with
+ * bounded growing waits. When nothing can listen, [onProblem] gets a clear message and the
+ * listener stops. [onListening] is called only when a recognizer is really receiving audio.
+ *
  * While SpaceJump itself is speaking ([speaking]), words that are only its own voice are
  * ignored; anything else means the user is talking over it, and [onBargeIn] stops the voice.
  * Must be created and used on the main thread.
@@ -36,62 +39,45 @@ class SpeechListener(
     private val choose: (List<String>) -> String = { it.firstOrNull().orEmpty() },
     /** The user started talking while SpaceJump was speaking. */
     private val onBargeIn: () -> Unit = {},
+    /** Whether microphone audio may be sent to a cloud speech recognizer. Off by default. */
+    private val cloudSpeechAllowed: Boolean = false,
+    /** Called when a recognizer is really listening to the microphone again. */
+    private val onListening: () -> Unit = {},
+    /** Called when the recognizer is waiting to retry and cannot listen right now. */
+    private val onWaiting: (String) -> Unit = {},
 ) {
     /** App names and command words the recognizer is asked to expect (Android 13 and newer). */
     var bias: List<String> = emptyList()
+        set(value) {
+            field = value
+            active?.bias = value
+        }
 
     /** When true, the recognizer only listens between [pushDown] and [pushUp]. */
     var pushToTalk: Boolean = false
-    private var pttDown = false
-
-    /** Push-to-talk: the user pressed and held the talk button. */
-    fun pushDown() {
-        if (!running) start()
-        if (!pushToTalk) return
-        pttDown = true
-        handler.removeCallbacks(endSentence)
-        restartTask?.let { handler.removeCallbacks(it) }
-        restartTask = null
-        if (recognizer == null) create()
-        listen()
-    }
-
-    /** Makes sure the microphone is listening again, for example after Aura finished speaking or app switch. */
-    fun ensureListening() {
-        if (!running || pushToTalk) return
-        if (restartTask != null) return
-        if (listening) {
-            // Recover silently if the platform recognizer hung after switching apps / opening keyboard.
-            val idleMs = android.os.SystemClock.elapsedRealtime() - lastCallbackAt
-            if (speaking == null && lastCallbackAt > 0L && idleMs > STALE_LISTENER_MS) {
-                onNote("Speech listener stalled, restarting microphone")
-                lastCallbackAt = android.os.SystemClock.elapsedRealtime()
-                restart(RESTART_MS, recreate = true)
-            }
-            return
+        set(value) {
+            field = value
+            active?.pushToTalk = value
         }
-        restart(RESTART_MS, recreate = false)
-    }
-
-    /** Push-to-talk: the user let go. Ends the sentence and takes what was said. */
-    fun pushUp() {
-        if (!pushToTalk) return
-        pttDown = false
-        if (!running) return
-        try {
-            recognizer?.stopListening()
-        } catch (e: Exception) {
-            restart(200, recreate = true)
-        }
-    }
 
     private companion object {
         const val VOICE_EVERY_MS = 700L
-        const val RESTART_MS = 50L
-        const val STALE_LISTENER_MS = 12_000L
-        /** How long the words may stay the same before the sentence is taken as finished. */
-        const val SENTENCE_GAP_MS = 1500L
+        const val NORMAL_RESTART_MS = 50L
     }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var active: SpeechRecognitionProvider? = null
+    private var activeKind: ListenMode.Provider? = null
+    private var running = false
+    private var token = 0
+    private var restartTask: Runnable? = null
+    /** Tries for the current error streak; reset on a good result. */
+    private var attempts = 0
+    private var waiting = false
+    private var firstReady = true
+    /** In Auto, the language heard last: English to start with. */
+    private var autoLanguage = SpeechLanguage.listenAs(language)
+    private var lastVoiceAt = 0L
 
     private var recentSpeech: String? = null
     private var recentUntil = 0L
@@ -105,10 +91,32 @@ class SpeechListener(
             field = value
         }
 
+    private fun elapsed(): Long = android.os.SystemClock.elapsedRealtime()
+
+    private fun languageName(): String = Names.language(language)
+
+    /** In Auto, the cloud language to ask for; the last language heard, or English first. */
+    private fun cloudLanguage(): String = if (language == SpeechLanguage.AUTO) autoLanguage else SpeechLanguage.listenAs(language)
+
+    /** In Auto, listen in the language the last sentence was in. */
+    private fun followLanguage(text: String) {
+        if (language != SpeechLanguage.AUTO) return
+        val next = LanguageGuess.next(autoLanguage, text) ?: return
+        autoLanguage = next
+        onNote(if (next == SpeechLanguage.TELUGU) "Heard Telugu, listening in Telugu" else "Heard English, listening in English")
+    }
+
+    private fun hasInternet(): Boolean {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
     /** Ignores SpaceJump's own voice. Other words while it speaks stop the voice, and are heard. */
     private fun ownVoice(text: String): Boolean {
         // Recognition results can arrive after TextToSpeech has already finished.
-        if (android.os.SystemClock.elapsedRealtime() < recentUntil &&
+        if (elapsed() < recentUntil &&
             com.aura.ai.agent.Echo.isDelayedEcho(text, recentSpeech.orEmpty())) return true
         val now = speaking ?: return false
         if (com.aura.ai.agent.Echo.isEcho(text, now)) return true
@@ -117,365 +125,269 @@ class SpeechListener(
         return false
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var recognizer: SpeechRecognizer? = null
-    private var running = false
-    /** True between startListening and a result or an error. */
-    private var listening = false
-    private var generation = 0L
-    private var restartTask: Runnable? = null
-    private var unreadRounds = 0
-    private var nativeInput: NativeEchoInput? = null
-    private var fallback = false
-    private val watchdog = Runnable {
-        if (running && nativeInput != null) fallbackToMic("recognizer response timed out")
-    }
-
-    private fun prepareInput(intent: Intent) {
-        if (fallback) return
-        if (android.os.Build.VERSION.SDK_INT < 33) {
-            fallback = true
-            onNote("Standard microphone: native echo input requires Android 13")
-            return
-        }
-        try {
-            val input = nativeInput ?: NativeEchoInput.open(
-                onFailure = { reason ->
-                    handler.post { if (running && nativeInput != null) fallbackToMic(reason) }
-                },
-                onRead = {
-                    handler.post {
-                        if (running && nativeInput != null) onNote("Native AEC enabled: recognizer reading processed audio")
-                    }
-                },
-            ).also {
-                nativeInput = it
-                onNote("Native AEC enabled: checking recognizer input")
-            }
-            input.attach(intent)
-            renewWatchdog()
-        } catch (e: Exception) {
-            useStandardInput(e.message ?: "cannot set up echo filter")
-            intent.removeExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE)
-            intent.removeExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT)
-            intent.removeExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING)
-            intent.removeExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE)
-        }
-    }
-
-    private fun renewWatchdog() {
-        if (nativeInput == null) return
-        handler.removeCallbacks(watchdog)
-        handler.postDelayed(watchdog, 30_000)
-    }
-
-    private fun useStandardInput(reason: String) {
-        fallback = true
-        handler.removeCallbacks(watchdog)
-        nativeInput?.close()
-        nativeInput = null
-        onNote("Standard microphone: $reason")
-    }
-
-    private fun fallbackToMic(reason: String) {
-        generation++
-        useStandardInput(reason)
-        recognizer?.cancel()
-        onSpeechEnd()
-        lastPartial = ""
-        if (heardInSentence) onFinal("", emptyList())
-        heardInSentence = false
-        restart(250, recreate = true)
-    }
-
-    private fun finishInput() {
-        handler.removeCallbacks(watchdog)
-        nativeInput?.detach()
-    }
-
-    // Some providers ignore EXTRA_AUDIO_SOURCE and finish before the pipe stall timeout.
-    private fun unreadInput(): Boolean {
-        val input = nativeInput ?: return false
-        unreadRounds = if (input.consumed) 0 else unreadRounds + 1
-        if (unreadRounds < 2) return false
-        fallbackToMic("recognizer ignored supplied audio")
-        return true
-    }
-
-    private var heardInSentence = false
-    private var lastVoiceAt = 0L
-    private var lastCallbackAt = 0L
-    private var speechStartNanos = 0L
-    private var mode = ListenMode.Mode.ONLINE
-    private var offlineSince = 0L
-    /** False once the offline recognizer turned out to lack the language. */
-    private var offlineUsable = true
-    /** Which of the setting's offline packs is being tried. */
-    private var offlinePick = 0
-    /** In Auto, the language heard last: English to start with. */
-    private var autoLanguage = SpeechLanguage.listenAs(language)
-    /** The last words heard in this sentence, to notice when the speaker has gone quiet. */
-    private var lastPartial = ""
-
-    /** The language to ask for right now. */
-    private fun currentLanguage(): String = when {
-        mode == ListenMode.Mode.OFFLINE -> SpeechLanguage.offlineChoices(language, autoLanguage).getOrElse(offlinePick) { "" }
-        language == SpeechLanguage.AUTO -> autoLanguage
-        else -> SpeechLanguage.listenAs(language)
-    }
-
-    /** In Auto, listen in the language the last sentence was in. */
-    private fun followLanguage(text: String) {
-        if (language != SpeechLanguage.AUTO) return
-        val next = LanguageGuess.next(autoLanguage, text) ?: return
-        autoLanguage = next
-        offlinePick = 0
-        onNote(if (next == SpeechLanguage.TELUGU) "Heard Telugu, listening in Telugu" else "Heard English, listening in English")
-    }
-
-    private fun hasInternet(): Boolean {
-        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-
-    /**
-     * Some recognizers keep a sentence open through long pauses. When the words stop changing
-     * for a while, ask for the result instead of waiting.
-     */
-    private val endSentence = Runnable {
-        if (running && lastPartial.isNotEmpty()) {
-            try {
-                recognizer?.stopListening()
-            } catch (e: Exception) {
-                restart(RESTART_MS, recreate = true)
-            }
-        }
-    }
-
-    private fun offlineAvailable(): Boolean =
-        offlineUsable && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-
-    private fun switchTo(next: ListenMode.Mode) {
-        if (next == mode) return
-        mode = next
-        if (next == ListenMode.Mode.OFFLINE) {
-            offlineSince = android.os.SystemClock.elapsedRealtime()
-            onNote("No internet, so I'm listening with the phone's offline recognizer")
-        } else {
-            onNote("Listening online again")
-        }
-    }
-
-    fun start() {
-        if (running) return
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onProblem("No speech recognizer is available on this phone")
-            return
-        }
-        running = true
-        create()
-        if (pushToTalk) onNote("Push-to-talk: hold the mic button to speak") else {
-            onNote("Microphone on: continuous listening")
-            listen()
-        }
-    }
-
-    fun stop() {
-        running = false
-        listening = false
-        generation++
-        nativeInput?.close()
-        nativeInput = null
-        handler.removeCallbacksAndMessages(null)
-        recognizer?.cancel()
-        recognizer?.destroy()
-        recognizer = null
-    }
-
-    private fun create() {
-        generation++
-        recognizer?.destroy()
-        val offline = mode == ListenMode.Mode.OFFLINE && offlineAvailable() &&
-            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-        recognizer = (if (offline) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context))
-            .also { it.setRecognitionListener(listener(generation)) }
-    }
-
-    private fun listen() {
-        if (!running) return
-        if (ListenMode.retryOnline(mode, offlineSince, android.os.SystemClock.elapsedRealtime())) {
-            switchTo(ListenMode.Mode.ONLINE)
-            create()
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-            if (bias.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(bias))
-            }
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-            val lang = currentLanguage()
-            if (lang.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-        }
-        heardInSentence = false
-        lastPartial = ""
-        prepareInput(intent)
-        try {
-            recognizer?.startListening(intent)
-            listening = true
-            lastCallbackAt = android.os.SystemClock.elapsedRealtime()
-        } catch (e: Exception) {
-            listening = false
-            if (nativeInput != null) fallbackToMic("recognizer rejected audio input")
-            else restart(600, recreate = true)
-        }
-    }
-
-    private fun restart(delayMs: Long, recreate: Boolean) {
-        if (!running) return
-        listening = false
-        finishInput()
-        handler.removeCallbacks(endSentence)
+    private fun cancelRestart() {
         restartTask?.let { handler.removeCallbacks(it) }
-        // Push-to-talk: never listen again until the button is held.
-        if (pushToTalk) {
-            if (recreate) create()
-            return
-        }
+        restartTask = null
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        if (!running) return
+        cancelRestart()
+        val scheduledToken = token
         val task = Runnable {
             restartTask = null
-            if (!running) return@Runnable
-            if (recreate) create()
-            listen()
+            if (!running || scheduledToken != token) return@Runnable
+            if (pushToTalk) return@Runnable
+            val provider = active ?: return@Runnable
+            if (activeKind == ListenMode.Provider.LOCAL && provider.isListening) return@Runnable
+            provider.bias = bias
+            if (activeKind == ListenMode.Provider.CLOUD) provider.language = cloudLanguage()
+            provider.start()
         }
         restartTask = task
         handler.postDelayed(task, delayMs)
     }
 
-    private fun voice() {
-        if (speaking != null) return
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastVoiceAt < VOICE_EVERY_MS) return
-        lastVoiceAt = now
-        onVoice()
+    private fun stopInternal() {
+        running = false
+        cancelRestart()
+        token++
+        val provider = active
+        active = null
+        activeKind = null
+        runCatching { provider?.stop() }
     }
 
-    private fun firstResult(bundle: Bundle?): String =
-        bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+    private fun stopWithProblem(message: String) {
+        onNote(message)
+        onProblem(message)
+        stopInternal()
+    }
 
-    private fun listener(id: Long) = object : RecognitionListener {
-        private fun current() = running && id == generation
-        private fun touched() { lastCallbackAt = android.os.SystemClock.elapsedRealtime() }
-        override fun onReadyForSpeech(params: Bundle?) { if (current()) touched() }
+    private fun switchTo(kind: ListenMode.Provider, model: LocalModel?) {
+        cancelRestart()
+        val myToken = ++token
+        val old = active
+        active = null
+        activeKind = kind
+        runCatching { old?.stop() }
+        val provider: SpeechRecognitionProvider = when (kind) {
+            ListenMode.Provider.CLOUD -> CloudSpeechRecognitionProvider(context, callbacks(myToken), choose)
+            ListenMode.Provider.LOCAL -> LocalSpeechRecognitionProvider(context, model!!, callbacks(myToken))
+        }
+        provider.bias = bias
+        provider.pushToTalk = pushToTalk
+        provider.language = if (kind == ListenMode.Provider.CLOUD) cloudLanguage() else language
+        active = provider
+        onNote(if (pushToTalk) "Push-to-talk: hold the mic button to speak" else "Microphone on: continuous listening")
+        provider.start()
+    }
+
+    private fun callbacks(myToken: Int) = object : RecognitionCallbacks {
+        private fun current(): Boolean = running && myToken == token
+
+        override fun onReady() {
+            if (!current()) return
+            attempts = 0
+            if (waiting || firstReady) {
+                waiting = false
+                firstReady = false
+                onListening()
+            }
+        }
+
         override fun onBeginningOfSpeech() {
-            if (current()) {
-                touched()
-                speechStartNanos = Timing.mark()
-                voice()
-            }
-        }
-
-        override fun onRmsChanged(rmsdB: Float) { if (current()) touched() }
-        override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() { if (current()) { touched(); onSpeechEnd() } }
-
-        override fun onEvent(eventType: Int, params: Bundle?) = Unit
-
-        override fun onPartialResults(partialResults: Bundle?) {
             if (!current()) return
-            touched()
-            renewWatchdog()
-            val text = firstResult(partialResults)
-            if (text.isNotBlank() && !ownVoice(text)) {
-                heardInSentence = true
-                onPartial(text)
-                if (text != lastPartial) {
-                    lastPartial = text
-                    handler.removeCallbacks(endSentence)
-                    handler.postDelayed(endSentence, SENTENCE_GAP_MS)
-                }
-            }
+            if (speaking != null) return
+            val now = elapsed()
+            if (now - lastVoiceAt < VOICE_EVERY_MS) return
+            lastVoiceAt = now
+            onVoice()
         }
 
-        override fun onResults(results: Bundle?) {
-            if (!current() || unreadInput()) return
-            touched()
-            if (speechStartNanos > 0L) {
-                Timing.record("speech_recognition", speechStartNanos)
-                speechStartNanos = 0L
+        override fun onPartial(text: String) {
+            if (!current() || text.isBlank()) return
+            if (!ownVoice(text)) this@SpeechListener.onPartial(text)
+        }
+
+        override fun onFinal(text: String, alternatives: List<String>) {
+            if (!current()) return
+            if (text.isNotBlank() && ownVoice(text)) {
+                this@SpeechListener.onNote("Ignored while speaking: $text")
+                return
             }
-            listening = false
-            finishInput()
-            handler.removeCallbacks(endSentence)
-            lastPartial = ""
-            val guesses = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            val text = if (guesses.size > 1) choose(guesses) else firstResult(results)
-            val echo = text.isNotBlank() && ownVoice(text)
-            if (!echo && guesses.isNotEmpty() && text != guesses[0].trim()) onNote("Heard \u201C${guesses[0]}\u201D, took it as \u201C$text\u201D")
-            if (echo) {
-                if (text.isNotBlank()) onNote("Ignored while speaking: $text")
-            } else if (text.isNotBlank() || heardInSentence) {
-                onFinal(text, guesses.map { it.trim() }.filter { it.isNotEmpty() && it != text }.take(3))
+            // The tail of Aura's own voice is not a user sentence.
+            if (text.isBlank() && speaking != null) return
+            if (text.isNotBlank()) {
+                attempts = 0
                 followLanguage(text)
+                if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
             }
-            onSpeechEnd()
-            heardInSentence = false
-            restart(RESTART_MS, recreate = false)
+            this@SpeechListener.onFinal(text, alternatives)
         }
 
-        override fun onError(error: Int) {
+        override fun onEndOfSpeech() {
+            if (current()) this@SpeechListener.onSpeechEnd()
+        }
+
+        override fun onFinished() {
             if (!current()) return
-            touched()
-            listening = false
-            if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
-                unreadInput()) return
-            if (nativeInput != null && (error == SpeechRecognizer.ERROR_AUDIO ||
-                    error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
-                fallbackToMic("speech recognizer error $error with external input")
-                return
+            if (activeKind == ListenMode.Provider.CLOUD) scheduleRestart(NORMAL_RESTART_MS)
+        }
+
+        override fun onFailure(failure: RecognitionFailure, detail: String?) {
+            if (!current()) return
+            handleFailure(failure, detail)
+        }
+
+        override fun onNote(note: String) {
+            if (current()) this@SpeechListener.onNote(note)
+        }
+    }
+
+    private fun handleFailure(failure: RecognitionFailure, detail: String?) {
+        val kind = activeKind ?: return
+        val mapped = when (failure) {
+            RecognitionFailure.NO_MATCH -> ListenMode.Failure.NO_MATCH
+            RecognitionFailure.SPEECH_TIMEOUT -> ListenMode.Failure.SPEECH_TIMEOUT
+            RecognitionFailure.NETWORK -> ListenMode.Failure.NETWORK
+            RecognitionFailure.SERVER -> ListenMode.Failure.SERVER
+            RecognitionFailure.BUSY -> ListenMode.Failure.BUSY
+            RecognitionFailure.LANGUAGE_PACK -> ListenMode.Failure.LANGUAGE_PACK
+            RecognitionFailure.MODEL_MISSING -> ListenMode.Failure.MODEL_MISSING
+            RecognitionFailure.MICROPHONE -> ListenMode.Failure.MICROPHONE
+            RecognitionFailure.PERMISSION -> ListenMode.Failure.PERMISSION
+            RecognitionFailure.UNAVAILABLE -> ListenMode.Failure.UNAVAILABLE
+            RecognitionFailure.OTHER -> ListenMode.Failure.OTHER
+        }
+        if (mapped == ListenMode.Failure.NO_MATCH || mapped == ListenMode.Failure.SPEECH_TIMEOUT) {
+            attempts = 0
+            if (kind == ListenMode.Provider.CLOUD) scheduleRestart(NORMAL_RESTART_MS)
+            else if (active?.isListening != true) scheduleRestart(NORMAL_RESTART_MS)
+            return
+        }
+        val model = LocalSpeechModels.modelFor(language)
+        val modelSupported = model != null
+        val modelInstalled = model != null && LocalSpeechModels.isInstalled(context, model)
+        attempts++
+        onNote("Speech recognizer error: ${mapped.name.lowercase()}${if (detail != null) " ($detail)" else ""}")
+        val action = ListenMode.actionFor(
+            provider = kind,
+            failure = mapped,
+            hasInternet = hasInternet(),
+            cloudConsent = cloudSpeechAllowed,
+            localModelSupported = modelSupported,
+            localModelInstalled = modelInstalled,
+            languageName = languageName(),
+            attempts = attempts,
+        )
+        when (action) {
+            ListenMode.Action.RestartNow -> scheduleRestart(NORMAL_RESTART_MS)
+            is ListenMode.Action.Retry -> {
+                waiting = true
+                onWaiting("Speech recognizer problem, retrying")
+                onNote("Retrying speech recognition in ${action.delayMs} ms (try $attempts of ${ListenMode.RETRY_MAX_ATTEMPTS})")
+                scheduleRestart(action.delayMs)
             }
-            finishInput()
-            onSpeechEnd()
-            handler.removeCallbacks(endSentence)
-            lastPartial = ""
-            if (heardInSentence && speaking == null) onFinal("", emptyList())
-            heardInSentence = false
-            if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                onNote("Speech recognizer error $error, listening again")
-            }
-            if (ListenMode.packMissing(error) && mode == ListenMode.Mode.OFFLINE) {
-                val choices = SpeechLanguage.offlineChoices(language, autoLanguage)
-                if (offlinePick + 1 < choices.size) {
-                    offlinePick++
-                    onNote("No offline speech pack for that language, trying ${choices[offlinePick]}")
-                    restart(RESTART_MS, recreate = true)
-                    return
+            is ListenMode.Action.SwitchProvider -> {
+                attempts = 0
+                when (action.provider) {
+                    ListenMode.Provider.LOCAL -> {
+                        if (model == null || !LocalSpeechModels.isInstalled(context, model)) {
+                            stopWithProblem(ListenMode.localUnavailableMessage(languageName(), modelSupported, cloudSpeechAllowed))
+                        } else {
+                            onNote("Internet lost: switching to the offline recognizer (${model.title})")
+                            waiting = true
+                            switchTo(ListenMode.Provider.LOCAL, model)
+                        }
+                    }
+                    ListenMode.Provider.CLOUD -> {
+                        if (!cloudSpeechAllowed || !hasInternet()) {
+                            stopWithProblem(ListenMode.localUnavailableMessage(languageName(), modelSupported, cloudSpeechAllowed))
+                        } else {
+                            onNote("Offline model not usable: using cloud speech recognition")
+                            waiting = true
+                            switchTo(ListenMode.Provider.CLOUD, null)
+                        }
+                    }
                 }
-                offlineUsable = false
-                onNote("The phone has no offline speech pack for this language. Without internet I can't hear you")
             }
-            ListenMode.afterError(mode, error, offlineAvailable(), hasInternet())?.let { next ->
-                switchTo(next)
-                restart(RESTART_MS, recreate = true)
-                return
+            is ListenMode.Action.Stop -> stopWithProblem(action.message)
+        }
+    }
+
+    /** Push-to-talk: the user pressed and held the talk button. */
+    fun pushDown() {
+        if (!running) start()
+        val provider = active ?: return
+        if (!pushToTalk) return
+        cancelRestart()
+        provider.pushDown()
+    }
+
+    /** Push-to-talk: the user let go. Ends the sentence and takes what was said. */
+    fun pushUp() {
+        if (!pushToTalk) return
+        if (!running) return
+        active?.pushUp()
+    }
+
+    /** Makes sure the microphone is listening again, for example after Aura finished speaking or app switch. */
+    fun ensureListening() {
+        if (!running || pushToTalk) return
+        if (restartTask != null) return
+        val provider = active ?: return
+        if (provider.isListening) {
+            if (speaking == null) provider.checkAlive()
+            return
+        }
+        if (activeKind == ListenMode.Provider.LOCAL) {
+            provider.checkAlive()
+            return
+        }
+        scheduleRestart(NORMAL_RESTART_MS)
+    }
+
+    fun start() {
+        if (running) return
+        val model = LocalSpeechModels.modelFor(language)
+        val modelSupported = model != null
+        val modelInstalled = model != null && LocalSpeechModels.isInstalled(context, model)
+        val cloudAvailable = SpeechRecognizer.isRecognitionAvailable(context)
+        android.util.Log.i("AuraStt", "start language=$language model=${model?.folder} installed=$modelInstalled dir=${model?.let { LocalSpeechModels.dir(context, it) }} missing=${model?.let { LocalSpeechModels.missingFiles(context, it) }}")
+        val choice = ListenMode.choose(
+            cloudConsent = cloudSpeechAllowed,
+            hasInternet = hasInternet(),
+            cloudAvailable = cloudAvailable,
+            localModelSupported = modelSupported,
+            localModelInstalled = modelInstalled,
+            languageName = languageName(),
+        )
+        val kind = choice.provider
+        if (kind == null) {
+            val message = choice.message ?: "Speech recognition is not available on this phone."
+            onNote("Speech recognition not started: $message")
+            onProblem(message)
+            return
+        }
+        running = true
+        attempts = 0
+        waiting = false
+        firstReady = true
+        when (kind) {
+            ListenMode.Provider.CLOUD -> {
+                onNote("Speech recognition uses the phone's online service (cloud speech allowed)")
+                switchTo(ListenMode.Provider.CLOUD, null)
             }
-            when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> restart(RESTART_MS, recreate = false)
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> restart(400, recreate = true)
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                    onProblem("Microphone permission is missing")
-                    stop()
-                }
-                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> {
-                    onProblem("Speech recognition needs the network right now")
-                    restart(1500, recreate = true)
-                }
-                else -> restart(500, recreate = true)
+            ListenMode.Provider.LOCAL -> {
+                val m = model!!
+                onNote("Speech recognition runs on this phone: ${m.title}, ${m.sizeText}, ${m.license}")
+                switchTo(ListenMode.Provider.LOCAL, m)
             }
         }
+    }
+
+    fun stop() {
+        stopInternal()
     }
 }

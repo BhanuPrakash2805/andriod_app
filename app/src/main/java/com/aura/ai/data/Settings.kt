@@ -249,6 +249,11 @@ class AppSettings(private val prefs: SharedPreferences) : SettingsRepository {
         get() = prefs.getBoolean(SettingsKeys.CLOUD_VISION, false)
         set(value) = prefs.edit().putBoolean(SettingsKeys.CLOUD_VISION, value).apply()
 
+    /** Explicit consent to send microphone audio to a cloud speech recognizer. Off by default. */
+    override var cloudSpeechConsent: Boolean
+        get() = prefs.getBoolean(SettingsKeys.CLOUD_SPEECH, false)
+        set(value) = prefs.edit().putBoolean(SettingsKeys.CLOUD_SPEECH, value).apply()
+
     /** Experimental obstacle guidance mode is opt-in per session. */
     override var obstacleModeAllowed: Boolean
         get() = prefs.getBoolean(SettingsKeys.OBSTACLE_ALLOWED, true)

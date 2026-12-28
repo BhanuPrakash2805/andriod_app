@@ -124,7 +124,7 @@ class AuraService : AccessibilityService() {
         language: String,
         rate: Float,
         onSpeaking: (String?) -> Unit,
-        onVoices: (Boolean) -> Unit = {},
+        onVoices: (Boolean, Boolean) -> Unit = { _, _ -> },
         preference: LanguagePreference = LanguagePreference.AUTO,
     ): Speaker {
         val existing = warmTts
@@ -471,9 +471,10 @@ class AuraService : AccessibilityService() {
                     speech?.ensureListening()
                 }
             },
-            onVoices = { telugu ->
+            onVoices = { telugu, needsNetwork ->
                 pilot?.speaksTelugu = telugu
                 if (!telugu) SessionBus.add("This phone has no Telugu voice, so replies are in English")
+                else if (needsNetwork) SessionBus.add("Telugu voice needs internet; replies in Telugu may fail offline")
             },
             preference = CompanionPersona.preferenceOf(settings.replyLanguage),
         )
@@ -641,6 +642,13 @@ class AuraService : AccessibilityService() {
                 }
             },
             onSpeechEnd = { activity.speechEnded(SystemClock.elapsedRealtime()) },
+            cloudSpeechAllowed = settings.cloudSpeechConsent,
+            onListening = {
+                statusOverlay.update(AgentStatus(Phase.LISTENING, "Listening"))
+            },
+            onWaiting = { reason ->
+                statusOverlay.update(AgentStatus(Phase.LISTENING, "Waiting to retry", reason))
+            },
         )
         listener.pushToTalk = !continuous
         speech = listener
@@ -801,7 +809,7 @@ class AuraService : AccessibilityService() {
                 settings.language,
                 settings.speechRate,
                 onSpeaking = { },
-                onVoices = { },
+                onVoices = { _, _ -> },
                 preference = CompanionPersona.preferenceOf(settings.replyLanguage),
             )
             sp.say(t)

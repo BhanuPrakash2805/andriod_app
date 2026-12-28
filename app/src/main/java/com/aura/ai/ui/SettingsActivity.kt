@@ -239,6 +239,10 @@ class SettingsActivity : AppCompatActivity() {
             settings.continuousListening = on
             toast(if (on) "Aura listens until you stop the session" else "Push-to-talk: hold the button in the floating window")
         })
+        voiceRows.addView(toggleRow("Cloud speech recognition (send audio)", settings.cloudSpeechConsent) { on ->
+            settings.cloudSpeechConsent = on
+            toast(if (on) "Microphone audio is sent to the phone's online speech recognizer only while listening. Off by default" else "Cloud speech recognition is off. On-device recognition is used when the phone has it")
+        })
     }
 
     private fun enrollVoice() {

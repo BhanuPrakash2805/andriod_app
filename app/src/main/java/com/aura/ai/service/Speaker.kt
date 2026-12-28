@@ -25,8 +25,8 @@ class Speaker(
     initialRate: Float = 1.1f,
     /** What is being said now, or null once it has finished. */
     speaking: (String?) -> Unit,
-    /** Called once the voices are known: whether the phone can speak Telugu. */
-    voices: (teluguVoice: Boolean) -> Unit = {},
+    /** Called once the voices are known: whether the phone can speak Telugu, and whether that voice needs the network. */
+    voices: (teluguVoice: Boolean, teluguNeedsNetwork: Boolean) -> Unit = { _, _ -> },
     /** The saved reply language preference. */
     initialPreference: LanguagePreference = LanguagePreference.AUTO,
 ) {
@@ -34,14 +34,14 @@ class Speaker(
     private var speechRate: Float = initialRate
     private var preference: LanguagePreference = initialPreference
     private var onSpeaking: (String?) -> Unit = speaking
-    private var onVoices: (teluguVoice: Boolean) -> Unit = voices
+    private var onVoices: (teluguVoice: Boolean, teluguNeedsNetwork: Boolean) -> Unit = voices
 
     /** Reuses the warm TTS engine for a new session with its callbacks and speech settings. */
     fun configure(
         language: String,
         speechRate: Float,
         onSpeaking: (String?) -> Unit,
-        onVoices: (teluguVoice: Boolean) -> Unit = {},
+        onVoices: (teluguVoice: Boolean, teluguNeedsNetwork: Boolean) -> Unit = { _, _ -> },
         languagePreference: LanguagePreference = LanguagePreference.AUTO,
     ) {
         this.language = language
@@ -51,12 +51,11 @@ class Speaker(
         this.onVoices = onVoices
         main.post {
             if (ready) {
-                val wanted = Locale.forLanguageTag(SpeechLanguage.englishVoice(language))
-                english = if (tts.isLanguageAvailable(wanted) >= TextToSpeech.LANG_AVAILABLE) wanted else Locale.getDefault()
+                pickVoices()
                 spokenIn = null
                 streamFirst = false
                 runCatching { tts.setSpeechRate(speechRate) }
-                onVoices(telugu != null)
+                onVoices(telugu != null, teluguNeedsNetwork)
             }
         }
     }
@@ -65,12 +64,32 @@ class Speaker(
     fun detach() {
         gate.cancel()
         onSpeaking = {}
-        onVoices = {}
+        onVoices = { _, _ -> }
         if (ready) runCatching { tts.stop() }
     }
     private var english: Locale = Locale.getDefault()
     private var telugu: Locale? = null
+    private var teluguNeedsNetwork = false
     private var spokenIn: Locale? = null
+    private val localVoices = LocalSpeechSynthesisProvider()
+    private val networkVoices = NetworkSpeechSynthesisProvider()
+
+    /** Finds the English and Telugu voices of the phone's current engine. */
+    private fun pickVoices() {
+        val wanted = Locale.forLanguageTag(SpeechLanguage.englishVoice(language))
+        english = localVoices.voiceFor(tts, wanted)?.locale
+            ?: if (localVoices.supports(tts, wanted)) wanted
+            else localVoices.voiceFor(tts, Locale.getDefault())?.locale ?: Locale.getDefault()
+        val te = Locale.forLanguageTag(SpeechLanguage.TELUGU)
+        val localTe = localVoices.voiceFor(tts, te)
+        val networkTe = networkVoices.voiceFor(tts, te)
+        telugu = when {
+            localTe != null || networkTe != null -> te
+            localVoices.supports(tts, te) -> te
+            else -> null
+        }
+        teluguNeedsNetwork = localTe == null && telugu != null
+    }
     private val main = Handler(Looper.getMainLooper())
     private var ready = false
     private var pending: String? = null
@@ -86,11 +105,8 @@ class Speaker(
         main.post {
             ready = status == TextToSpeech.SUCCESS
             if (ready) {
-                val wanted = Locale.forLanguageTag(SpeechLanguage.englishVoice(this@Speaker.language))
-                english = if (tts.isLanguageAvailable(wanted) >= TextToSpeech.LANG_AVAILABLE) wanted else Locale.getDefault()
-                val te = Locale.forLanguageTag(SpeechLanguage.TELUGU)
-                telugu = te.takeIf { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
-                onVoices(telugu != null)
+                pickVoices()
+                onVoices(telugu != null, teluguNeedsNetwork)
                 tts.setSpeechRate(speechRate)
                 // Speech usage routes naturally to a connected Bluetooth headset / speaker.
                 runCatching {
@@ -195,7 +211,9 @@ class Speaker(
         current = clean
         val locale = localeFor(clean)
         if (locale != spokenIn) {
-            tts.language = locale
+            // Local voice first; a network voice is used only when the phone has no local one.
+            val picked = localVoices.select(tts, locale) || networkVoices.select(tts, locale)
+            if (!picked) tts.language = locale
             spokenIn = locale
         }
         val id = "sj-${count++}"

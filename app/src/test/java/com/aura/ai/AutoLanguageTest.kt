@@ -2,7 +2,9 @@ package com.aura.ai
 
 import com.aura.ai.agent.LanguageGuess
 import com.aura.ai.agent.ListenMode
-import com.aura.ai.agent.ListenMode.Mode
+import com.aura.ai.agent.ListenMode.Action
+import com.aura.ai.agent.ListenMode.Failure
+import com.aura.ai.agent.ListenMode.Provider
 import com.aura.ai.agent.Pilot
 import com.aura.ai.model.Brief
 import com.aura.ai.model.Element
@@ -44,10 +46,16 @@ class AutoLanguageTest {
         assertNull(LanguageGuess.next(en, "what is the weather like in the city today"))
     }
 
-    @Test fun aServerHiccupWithInternetStaysOnline() {
-        assertNull(ListenMode.afterError(Mode.ONLINE, 11, offlineAvailable = true, hasInternet = true))
-        assertNull(ListenMode.afterError(Mode.ONLINE, 2, offlineAvailable = true, hasInternet = true))
-        assertEquals(Mode.OFFLINE, ListenMode.afterError(Mode.ONLINE, 2, offlineAvailable = true, hasInternet = false))
+    @Test fun aServerHiccupWithInternetStaysOnlineAndRetriesWithBackoff() {
+        val hiccup = ListenMode.actionFor(Provider.CLOUD, Failure.SERVER, hasInternet = true, cloudConsent = true,
+            localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English", attempts = 1)
+        assertEquals(Action.Retry(500), hiccup)
+        val second = ListenMode.actionFor(Provider.CLOUD, Failure.SERVER, hasInternet = true, cloudConsent = true,
+            localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English", attempts = 2)
+        assertEquals(Action.Retry(1000), second)
+        val offline = ListenMode.actionFor(Provider.CLOUD, Failure.NETWORK, hasInternet = false, cloudConsent = true,
+            localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English", attempts = 1)
+        assertEquals(Action.SwitchProvider(Provider.LOCAL), offline)
     }
 
     @Test fun theAiSeesHowTeluguLettersSound() {
