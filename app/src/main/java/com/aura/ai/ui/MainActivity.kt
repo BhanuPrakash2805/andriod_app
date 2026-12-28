@@ -177,7 +177,7 @@ class MainActivity : AppCompatActivity() {
     private fun start(continuous: Boolean?) {
         val service = AuraService.instance
         if (service == null) {
-            Toast.makeText(this, "Turn on Accessibility for Aura AI in Settings first.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Turn on Accessibility for Milo in Settings first.", Toast.LENGTH_LONG).show()
             openSettings()
             return
         }

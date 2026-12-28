@@ -234,7 +234,7 @@ class AppSettings(private val prefs: SharedPreferences) : SettingsRepository {
         set(value) = prefs.edit().putInt(SettingsKeys.PILL_Y, value).apply()
 
     // ---- v3: activation, voice verification, vision, briefing ----
-    /** Always-on offline wake phrase loop ("Hey Aura") while the app is allowed to listen. */
+    /** Always-on offline wake phrase loop ("Hey Milo") while the app is allowed to listen. */
     override var wakeWordEnabled: Boolean
         get() = prefs.getBoolean(SettingsKeys.WAKE_ENABLED, true)
         set(value) = prefs.edit().putBoolean(SettingsKeys.WAKE_ENABLED, value).apply()

@@ -230,7 +230,7 @@ class AuraService : AccessibilityService() {
             headset = null
             instance = null
             SessionBus.serviceConnected.value = false
-            SessionBus.add("Aura AI accessibility switch-off requested")
+            SessionBus.add("Milo accessibility switch-off requested")
         }
     }
 
@@ -361,7 +361,7 @@ class AuraService : AccessibilityService() {
         val loop = WakeLoop(this) { speakerVerified -> onWakeDetected(speakerVerified) }
         wakeLoop = loop
         loop.start()
-        SessionBus.add("Wake word listening on-device for Hey Aura")
+        SessionBus.add("Wake word listening on-device for Hey Milo")
     }
 
     private fun stopWakeLoopOnly(waitForRelease: Boolean = false) {
@@ -383,7 +383,7 @@ class AuraService : AccessibilityService() {
             SessionBus.add("Wake phrase heard, but the voice is not the enrolled owner. Session not started.")
             return
         }
-        SessionBus.add("Hey Aura detected with the verified owner voice")
+        SessionBus.add("Hey Milo detected with the verified owner voice")
         val problem = startSession(wakeVerified = true)
         if (problem != null) SessionBus.add("Could not start session: $problem")
     }
@@ -411,7 +411,7 @@ class AuraService : AccessibilityService() {
         payments = PaymentApps.policy(this, app.paymentExclusions.extra())
         if (protectedAppVisible()) {
             turnOffAccess()
-            return "Close excluded apps before starting Aura AI"
+            return "Close excluded apps before starting Milo"
         }
         val settings = app.settings
         if (settings.voiceVerification && !wakeVerified && !app.voiceStore.hasProfile()) {
@@ -694,7 +694,7 @@ class AuraService : AccessibilityService() {
         // Voice verification gate: every manual session must verify the enrolled owner voice.
         // Wait for the prompt TTS to finish before capturing, so Aura never records its own voice.
         if (settings.voiceVerification && !wakeVerified) {
-            voice.sayAndThen("Please say Hey Aura to verify your voice.") {
+            voice.sayAndThen("Please say Hey Milo to verify your voice.") {
                 sessionScope.launch {
                     val verified = withContext(Dispatchers.IO) {
                         runCatching { VoiceVerifier(this@AuraService).captureAndVerify() }.getOrDefault(false)
@@ -913,7 +913,7 @@ class AuraService : AccessibilityService() {
         ensureChannel()
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Wake word active. Say Hey Aura. It works offline."),
+            buildNotification("Wake word active. Say Hey Milo. It works offline."),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
         )
     }

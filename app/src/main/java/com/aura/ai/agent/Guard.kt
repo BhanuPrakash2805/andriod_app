@@ -100,10 +100,10 @@ object Guard {
         val touches = move is Move.Tap || move is Move.TapAt || move is Move.LongPress || move is Move.Type
         if (!touches) return null
         val target = screen.targetOf(move)
-        if (screen.pkg == selfPkg || target?.pkg == selfPkg) return "Aura AI doesn't change its own settings"
+        if (screen.pkg == selfPkg || target?.pkg == selfPkg) return "Milo doesn't change its own settings"
         if (screen.pkg.contains("settings") || target?.pkg?.contains("settings") == true) {
             if (target != null && target.name.lowercase().filter { it.isLetter() }.contains("aura")) {
-                return "Aura AI doesn't change its own Accessibility access"
+                return "Milo doesn't change its own Accessibility access"
             }
         }
         return null

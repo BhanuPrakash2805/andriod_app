@@ -72,7 +72,7 @@ class ConversationOrchestrator(
         val recent = if (entries.isEmpty()) "" else {
             val take = limit.coerceAtLeast(1)
             entries.toList().takeLast(take).joinToString("\n") { t ->
-                val who = if (t.role == SpeakerRole.USER) "User" else "Aura"
+                val who = if (t.role == SpeakerRole.USER) "User" else "Milo"
                 "$who: ${t.text}"
             }
         }

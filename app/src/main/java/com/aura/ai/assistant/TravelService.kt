@@ -31,7 +31,7 @@ class TravelService(private val mapsKeyProvider: () -> String) {
         if (wait > 0) delay(wait)
         lastNominatim.set(System.currentTimeMillis())
         val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${Web.encode(query)}"
-        val json = Web.get(url, mapOf("User-Agent" to "AuraAI/3.0 (personal Android assistant)")) ?: return null
+        val json = Web.get(url, mapOf("User-Agent" to "Milo/3.0 (personal Android assistant)")) ?: return null
         return TravelMath.parseNominatim(json)
     }
 

@@ -1,24 +1,25 @@
-# Aura AI APK downloads
+# Milo APK downloads
 
 ## File
 
-- `aura-ai-2.0.0-arm64-debug.apk` — debug build, version 2.0.0 (versionCode 200).
-- Size: 84,320,014 bytes (about 80 MB).
+- `milo-2.0.0-arm64-debug.apk` — debug build of the app, version 2.0.0 (versionCode 200).
+- App name: Milo. The old name "Aura AI" is gone from the screens.
 - CPU: arm64-v8a only (most current phones). It does not run on x86 emulators.
 - Signature: Android debug key.
+
+The Android package name stays `com.aura.ai`. This keeps the existing app data,
+settings and saved API keys when you install this build over the old one.
 
 ## Install on the phone
 
 1. Open this file on the phone and download it.
 2. Allow "Install unknown apps" for your browser.
 3. Open the APK and tap Install.
-4. If an older Aura AI build is installed, it must use the same debug key.
-   Otherwise uninstall the old app first.
 
 By USB (optional):
 
 ```
-adb install -r apk/aura-ai-2.0.0-arm64-debug.apk
+adb install -r apk/milo-2.0.0-arm64-debug.apk
 ```
 
 ## Limits
@@ -29,6 +30,8 @@ adb install -r apk/aura-ai-2.0.0-arm64-debug.apk
   (`/data/user/0/com.aura.ai/files/speech-models/`).
   Without them, the app shows an honest "model missing" message.
 - Cloud speech needs the user's own API key and the cloud speech setting on.
+- The wake word is now "Hey Milo". Enrolled voice samples were recorded with
+  the old words, so enroll your voice again after this update.
 
 ## Build it again
 

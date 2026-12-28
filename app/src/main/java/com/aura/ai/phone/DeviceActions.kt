@@ -87,7 +87,7 @@ class DeviceActions(private val context: Context) {
 
     fun setBrightness(action: String, percent: Int?): ActionResult {
         if (!Settings.System.canWrite(context)) {
-            return ActionResult("Allow Aura to change system settings, then try again.", needsSettings = true)
+            return ActionResult("Allow Milo to change system settings, then try again.", needsSettings = true)
         }
         return try {
             val current = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)

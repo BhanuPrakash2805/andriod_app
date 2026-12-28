@@ -836,7 +836,7 @@ class AssistantRouter(
         if (c in setOf("here", "my current location", "current location", "my location")) {
             val loc = LocationHelper.current(context)
             if (loc == null) {
-                say("I need location permission and a location fix to save this place. Allow location in Aura settings and try again.")
+                say("I need location permission and a location fix to save this place. Allow location in Milo settings and try again.")
                 return true
             }
             pending = Pending.HomeCoords(loc.latitude, loc.longitude)
@@ -943,18 +943,18 @@ class AssistantRouter(
             DeviceCommand.ReadNotifications -> say(NotificationStore.readNotifications())
             is DeviceCommand.ReadAppNotifications -> {
                 if (!NotificationStore.isAccessEnabled(context)) {
-                    say("Notification access is off. Turn on Notification access for Aura in settings.")
+                    say("Notification access is off. Turn on Notification access for Milo in settings.")
                 } else {
                     say(NotificationStore.readFromApp(cmd.app))
                 }
             }
             DeviceCommand.ClearNotifications -> {
                 NotificationStore.clear()
-                say("Cleared Aura's saved notification list.")
+                say("Cleared Milo's saved notification list.")
             }
             DeviceCommand.ReadLatestMessage -> {
                 if (!NotificationStore.isAccessEnabled(context)) {
-                    say("Notification access is off. Turn on Notification access for Aura in settings.")
+                    say("Notification access is off. Turn on Notification access for Milo in settings.")
                 } else {
                     val latest = NotificationStore.latestMessage()
                     if (latest == null) say("I don't see any recent message notification.")
@@ -1006,7 +1006,7 @@ class AssistantRouter(
             DeviceCommand.CallEmergencyContact -> {
                 val contact = memory.emergencyContact()
                 if (contact == null) {
-                    say("No emergency contact is saved. Add one in Aura settings, or say call 112.")
+                    say("No emergency contact is saved. Add one in Milo settings, or say call 112.")
                 } else {
                     say(device.callNumber(contact.second, contact.first, direct = true))
                 }
@@ -1014,7 +1014,7 @@ class AssistantRouter(
             DeviceCommand.ShareLocationEmergency -> {
                 val contact = memory.emergencyContact()
                 if (contact == null) {
-                    say("No emergency contact is saved. Add one in Aura settings first.")
+                    say("No emergency contact is saved. Add one in Milo settings first.")
                     return true
                 }
                 val loc = LocationHelper.current(context)
@@ -1024,7 +1024,7 @@ class AssistantRouter(
                 }
                 val link = "https://maps.google.com/?q=${loc.latitude},${loc.longitude}"
                 val accuracy = if (loc.hasAccuracy()) " Accuracy about ${loc.accuracy.toInt()} metres." else ""
-                val message = "Emergency. I need help. My location: $link.$accuracy Sent by Aura AI."
+                val message = "Emergency. I need help. My location: $link.$accuracy Sent by Milo."
                 pending = Pending.LocationShare(contact.first, contact.second, message)
                 say("Your location message to ${contact.first} is: $message Should I send it? Say yes or no.")
             }
@@ -1054,9 +1054,9 @@ class AssistantRouter(
         val appCount = AppCatalog.peek()?.size ?: 0
         val mode = "${settings.provider.label} mode"
         return if (issues.isEmpty()) {
-            "Aura health check passed. All permissions and background battery settings look good. Running $mode with $appCount apps cached."
+            "Milo health check passed. All permissions and background battery settings look good. Running $mode with $appCount apps cached."
         } else {
-            "Aura health check found ${issues.size} ${if (issues.size == 1) "issue" else "issues"}: " +
+            "Milo health check found ${issues.size} ${if (issues.size == 1) "issue" else "issues"}: " +
                 issues.joinToString("; ") + ". Running $mode."
         }
     }
@@ -1065,7 +1065,7 @@ class AssistantRouter(
 
     private suspend fun handleFindContact(query: String): Boolean {
         when (val match = contacts.search(query)) {
-            ContactMatch.NoPermission -> say("Allow contacts permission in Aura settings so I can search contacts.")
+            ContactMatch.NoPermission -> say("Allow contacts permission in Milo settings so I can search contacts.")
             ContactMatch.NotFound -> say("I couldn't find a contact named $query.")
             is ContactMatch.Found -> {
                 match.contacts.firstOrNull()?.let { conversation.notePerson(it.name) }
@@ -1078,7 +1078,7 @@ class AssistantRouter(
     private suspend fun handleWhatsApp(cmd: MessageCommand.WhatsApp): Boolean {
         return when (val match = contacts.search(cmd.contact)) {
             ContactMatch.NoPermission -> {
-                say("Allow contacts permission in Aura settings so I can open the WhatsApp chat.")
+                say("Allow contacts permission in Milo settings so I can open the WhatsApp chat.")
                 true
             }
             ContactMatch.NotFound -> {
@@ -1325,7 +1325,7 @@ class AssistantRouter(
                 val origin = LocationHelper.current(context)?.let { Place("your location", it.latitude, it.longitude) }
                     ?: memory.homePlace()
                 if (origin == null) {
-                    say("I need your location to find nearby places. Allow location in Aura settings, or save your home city first.")
+                    say("I need your location to find nearby places. Allow location in Milo settings, or save your home city first.")
                     return true
                 }
                 val label = categoryLabel(query.category)

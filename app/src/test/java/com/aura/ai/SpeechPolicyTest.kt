@@ -106,7 +106,16 @@ class SpeechPolicyTest {
         assertTrue(action(Failure.PERMISSION) is Action.Stop)
         assertTrue(action(Failure.MICROPHONE) is Action.Stop)
         assertTrue(action(Failure.UNAVAILABLE) is Action.Stop)
-        assertTrue(action(Failure.LANGUAGE_PACK) is Action.Stop)
+    }
+
+    @Test fun cloudLanguagePackFallsBackToTheOnDeviceModel() {
+        // The online service cannot hear this language, but the phone has the model: use it, do not stop.
+        val fallback = ListenMode.actionFor(Provider.CLOUD, Failure.LANGUAGE_PACK, hasInternet = true, cloudConsent = true, localModelSupported = true, localModelInstalled = true, languageName = "English (India)")
+        assertEquals(Action.SwitchProvider(Provider.LOCAL), fallback)
+        // No model installed: stop with an honest message, no loop.
+        val stop = ListenMode.actionFor(Provider.CLOUD, Failure.LANGUAGE_PACK, hasInternet = true, cloudConsent = true, localModelSupported = true, localModelInstalled = false, languageName = "English (India)")
+        assertTrue(stop is Action.Stop)
+        assertTrue((stop as Action.Stop).message.contains("does not support"))
     }
 
     @Test fun missingLocalModelUsesCloudOnlyWhenConsentAllows() {

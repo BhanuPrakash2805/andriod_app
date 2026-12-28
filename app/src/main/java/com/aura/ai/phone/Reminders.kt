@@ -166,7 +166,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val id = intent.getIntExtra("id", 0)
         val reminder = Reminders.all(ctx).firstOrNull { it.id == id } ?: return
         Notify.channel(ctx, CHANNEL, "Reminders", NotificationManager.IMPORTANCE_HIGH)
-        Notify.post(ctx, 5000 + (id % 1000), CHANNEL, "Aura reminder", reminder.text)
+        Notify.post(ctx, 5000 + (id % 1000), CHANNEL, "Milo reminder", reminder.text)
         AuraService.instance?.speakOutsideSession("Reminder. ${reminder.text}")
         val now = System.currentTimeMillis()
         if (reminder.daily) {

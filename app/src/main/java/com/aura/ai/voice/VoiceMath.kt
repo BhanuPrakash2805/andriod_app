@@ -124,7 +124,7 @@ object VoiceMath {
 
     /**
      * Distance to the closest enrolled wake-phrase template. The whole segment is tried
-     * first; if the user said "Hey Aura, open YouTube" in one breath, the wake phrase is
+     * first; if the user said "Hey Milo, open YouTube" in one breath, the wake phrase is
      * matched inside the leading window so the extra command tail does not hide it.
      */
     fun wakeDistance(frames: List<DoubleArray>, model: VoiceModel): Double {

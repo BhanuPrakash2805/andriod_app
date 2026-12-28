@@ -117,14 +117,14 @@ class VoiceAndNoiseTest {
     }
 
     @Test fun wakePhraseMatchesAndStrips() {
-        assertTrue(WakePhrase.startsWith("Hey Aura"))
-        assertTrue(WakePhrase.startsWith("hey aura, what is the time"))
-        assertTrue(WakePhrase.startsWith("Hey Ora"))
+        assertTrue(WakePhrase.startsWith("Hey Milo"))
+        assertTrue(WakePhrase.startsWith("hey milo, what is the time"))
+        assertTrue(WakePhrase.startsWith("Hey Mylo"))
         assertFalse(WakePhrase.startsWith("what time is it"))
-        assertEquals("what is the time", WakePhrase.strip("Hey Aura, what is the time"))
-        assertEquals("open whatsapp", WakePhrase.strip("Hey Aura open whatsapp"))
+        assertEquals("what is the time", WakePhrase.strip("Hey Milo, what is the time"))
+        assertEquals("open whatsapp", WakePhrase.strip("Hey Milo open whatsapp"))
         assertEquals("what is the weather", WakePhrase.strip("what is the weather"))
-        assertTrue(WakePhrase.contains("please hey aura look in front"))
+        assertTrue(WakePhrase.contains("please hey milo look in front"))
     }
 
     @Test fun visionCommandsRecogniseCommonRequests() {

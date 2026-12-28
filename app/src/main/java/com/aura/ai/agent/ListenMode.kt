@@ -101,7 +101,12 @@ object ListenMode {
         Failure.MICROPHONE -> Action.Stop("The microphone is not available right now")
         Failure.UNAVAILABLE -> Action.Stop("No speech recognition service is available on this phone.")
         Failure.LANGUAGE_PACK -> when (provider) {
-            Provider.CLOUD -> Action.Stop("The online speech service does not support $languageName on this phone.")
+            Provider.CLOUD -> if (localModelSupported && localModelInstalled) {
+                // The online service cannot hear this language: use the on-device model instead.
+                Action.SwitchProvider(Provider.LOCAL)
+            } else {
+                Action.Stop("The online speech service does not support $languageName on this phone.")
+            }
             Provider.LOCAL -> when {
                 cloudConsent && hasInternet -> Action.SwitchProvider(Provider.CLOUD)
                 else -> Action.Stop(localUnavailableMessage(languageName, localModelSupported, cloudConsent))

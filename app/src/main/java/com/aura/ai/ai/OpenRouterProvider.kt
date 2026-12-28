@@ -22,7 +22,7 @@ class OpenRouterProvider(
     timeoutSec = timeoutSec,
     tokenParam = "max_tokens",
     includeUsage = false,
-    extraHeaders = mapOf("X-Title" to "Aura AI"),
+    extraHeaders = mapOf("X-Title" to "Milo"),
 ) {
     companion object {
         const val DEFAULT_BASE = "https://openrouter.ai/api/v1"

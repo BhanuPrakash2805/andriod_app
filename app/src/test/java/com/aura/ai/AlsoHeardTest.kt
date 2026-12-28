@@ -47,9 +47,14 @@ class AlsoHeardTest {
         val action = ListenMode.actionFor(Provider.LOCAL, Failure.LANGUAGE_PACK, hasInternet = true, cloudConsent = false,
             localModelSupported = true, localModelInstalled = true, languageName = "Telugu")
         assertTrue(action is Action.Stop)
+        // Cloud cannot hear the language: use the installed on-device model instead of stopping.
         val cloud = ListenMode.actionFor(Provider.CLOUD, Failure.LANGUAGE_PACK, hasInternet = true, cloudConsent = true,
             localModelSupported = true, localModelInstalled = true, languageName = "Telugu")
-        assertTrue(cloud is Action.Stop)
+        assertTrue(cloud is Action.SwitchProvider)
+        // No on-device model: stop with an honest message.
+        val cloudNoModel = ListenMode.actionFor(Provider.CLOUD, Failure.LANGUAGE_PACK, hasInternet = true, cloudConsent = true,
+            localModelSupported = false, localModelInstalled = false, languageName = "Telugu")
+        assertTrue(cloudNoModel is Action.Stop)
     }
 
     @Test fun theBriefShowsOtherGuessesOnlyWhenThereAreSome() {

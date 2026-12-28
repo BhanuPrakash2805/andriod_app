@@ -40,7 +40,7 @@ class CompanionTest {
             CompanionPersona.TELUGU,
             "User: hello\nAura: Hey!",
         )
-        assertTrue(prompt.contains("You are Aura"))
+        assertTrue(prompt.contains("You are Milo"))
         assertTrue(prompt.contains("Never repeat the user's name"))
         assertTrue(prompt.contains("not a customer-service") || prompt.contains("customer-service script"))
         assertTrue(prompt.contains("no body and no feelings"))
@@ -83,7 +83,7 @@ class CompanionTest {
         orchestrator.noteUser("")
         orchestrator.noteUser("third")
         val context = orchestrator.contextForModel(limit = 2)
-        assertEquals("Aura: second\nUser: third", context)
+        assertEquals("Milo: second\nUser: third", context)
         assertFalse(context.contains("first"))
     }
 

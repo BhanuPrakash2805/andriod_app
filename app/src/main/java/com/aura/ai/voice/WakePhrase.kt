@@ -3,10 +3,10 @@ package com.aura.ai.voice
 import com.aura.ai.agent.Telugu
 import com.aura.ai.agent.Words
 
-/** Text-level "Hey Aura" matching for speech transcripts and wake-prefix stripping. */
+/** Text-level "Hey Milo" matching for speech transcripts and wake-prefix stripping. */
 object WakePhrase {
     private val greetings = setOf("hey", "hi", "ok", "okay", "hello", "he", "hai", "hay")
-    private val names = setOf("aura", "ora", "ara", "aurra", "aara", "aur", "aurai", "aira")
+    private val names = setOf("milo", "mylo", "meelo", "mailo", "milow", "mila")
 
     fun normalize(text: String): List<String> {
         val latin = Telugu.toLatin(text).lowercase()
@@ -40,13 +40,13 @@ object WakePhrase {
     private fun isGreeting(w: String) = greetings.any { close(w, it) }
     private fun isName(w: String) = names.any { close(w, it) }
 
-    /** True when the first two words are "Hey Aura" (allowing small ASR mistakes). */
+    /** True when the first two words are "Hey Milo" (allowing small ASR mistakes). */
     fun startsWith(text: String): Boolean {
         val w = normalize(text)
         return w.size >= 2 && isGreeting(w[0]) && isName(w[1])
     }
 
-    /** True when the phrase is somewhere in the sentence, e.g. "Aura, look in front". */
+    /** True when the phrase is somewhere in the sentence, e.g. "Milo, look in front". */
     fun contains(text: String): Boolean {
         val w = normalize(text)
         if (w.size >= 2) {
@@ -55,7 +55,7 @@ object WakePhrase {
         return false
     }
 
-    /** Removes a leading wake phrase ("Hey Aura," / "OK Aura" / "హే ఆరా") and returns the command. */
+    /** Removes a leading wake phrase ("Hey Milo," / "OK Milo" / "హే మిలో") and returns the command. */
     fun strip(text: String): String {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return trimmed

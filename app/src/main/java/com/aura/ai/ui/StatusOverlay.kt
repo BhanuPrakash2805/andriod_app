@@ -254,10 +254,10 @@ class StatusOverlay(
     }
 
     private fun copyReply() {
-        val text = reply.text?.toString().orEmpty().removePrefix("Aura: ").trim()
+        val text = reply.text?.toString().orEmpty().removePrefix("Milo: ").trim()
         if (text.isEmpty()) return
         runCatching {
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Aura reply", text))
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Milo reply", text))
             Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
         }
     }
@@ -332,7 +332,7 @@ class StatusOverlay(
 
     fun updateReply(text: String) {
         if (root == null) return
-        reply.text = if (text.isBlank()) "" else "Aura: $text"
+        reply.text = if (text.isBlank()) "" else "Milo: $text"
         reply.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
     }
 

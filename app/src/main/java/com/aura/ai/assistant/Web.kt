@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 
 /** Small HTTP helper. No logging of URLs with keys; failures return null (never invented data). */
 object Web {
-    private const val UA = "AuraAI/3.0 (personal Android assistant)"
+    private const val UA = "Milo/3.0 (personal Android assistant)"
 
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)

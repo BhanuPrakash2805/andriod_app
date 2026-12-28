@@ -107,7 +107,7 @@ class SettingsActivity : AppCompatActivity() {
         helpRows = findViewById(R.id.help_rows)
         findViewById<ImageButton>(R.id.back).setOnClickListener { finish() }
         findViewById<TextView>(R.id.version).text =
-            "Aura AI ${BuildConfig.VERSION_NAME} \u00B7 built on SpaceJump (Apache-2.0) with parts from Joyride (MIT)"
+            "Milo ${BuildConfig.VERSION_NAME} \u00B7 built on SpaceJump (Apache-2.0) with parts from Joyride (MIT)"
     }
 
     override fun onResume() {
@@ -219,14 +219,14 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderVoice() {
         voiceRows.removeAllViews()
         val store = app.voiceStore
-        voiceRows.addView(toggleRow("Wake word \"Hey Aura\"", settings.wakeWordEnabled) { on ->
+        voiceRows.addView(toggleRow("Wake word \"Hey Milo\"", settings.wakeWordEnabled) { on ->
             settings.wakeWordEnabled = on
             AuraService.instance?.syncWakeMode()
             toast(if (on) "Wake word is on-device. It needs the enrolled voice and starts while Aura is allowed to listen" else "Wake word is off. Use the Talk button, widget, tile or headset button")
         })
         voiceRows.addView(toggleRow("Verify my voice every session", settings.voiceVerification) { on ->
             settings.voiceVerification = on
-            toast(if (on) "Each session asks you to say Hey Aura and verifies your voice" else "Voice verification is off on this phone")
+            toast(if (on) "Each session asks you to say Hey Milo and verifies your voice" else "Voice verification is off on this phone")
         })
         voiceRows.addView(row("Enroll my voice", if (store.hasProfile()) store.enrolledAtText() else "Required", done = store.hasProfile()) { enrollVoice() })
         if (store.hasProfile()) {
@@ -237,7 +237,7 @@ class SettingsActivity : AppCompatActivity() {
         voiceRows.addView(row("Speech rate", String.format(Locale.US, "%.1f\u00D7", settings.speechRate)) { pickSpeechRate() })
         voiceRows.addView(toggleRow("Continuous listening", settings.continuousListening) { on ->
             settings.continuousListening = on
-            toast(if (on) "Aura listens until you stop the session" else "Push-to-talk: hold the button in the floating window")
+            toast(if (on) "Milo listens until you stop the session" else "Push-to-talk: hold the button in the floating window")
         })
         voiceRows.addView(toggleRow("Cloud speech recognition (send audio)", settings.cloudSpeechConsent) { on ->
             settings.cloudSpeechConsent = on
@@ -367,7 +367,7 @@ class SettingsActivity : AppCompatActivity() {
             try {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             } catch (e: Exception) {
-                toast("Open Android settings, Apps, Aura AI, Battery, and choose Unrestricted")
+                toast("Open Android settings, Apps, Milo, Battery, and choose Unrestricted")
             }
         })
     }
@@ -385,7 +385,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         MaterialAlertDialogBuilder(this)
             .setTitle("Emergency contact")
-            .setMessage("Aura calls this person without an extra confirmation when you say \u201Ccall my emergency contact\u201D, and asks before sharing your location by SMS.")
+            .setMessage("Milo calls this person without an extra confirmation when you say \u201Ccall my emergency contact\u201D, and asks before sharing your location by SMS.")
             .setView(box)
             .setPositiveButton("Save") { _, _ ->
                 val name = nameField.text.toString().trim()
@@ -516,9 +516,9 @@ class SettingsActivity : AppCompatActivity() {
         helpRows.removeAllViews()
         helpRows.addView(row("Feature guide and limits", "Read") {
             MaterialAlertDialogBuilder(this)
-                .setTitle("Aura AI feature guide")
+                .setTitle("Milo feature guide")
                 .setMessage(
-                    "Say: Hey Aura. Aura replies: Yes, I'm listening.\n\n" +
+                    "Say: Hey Milo. Milo replies: Yes, I'm listening.\n\n" +
                         "Camera: look in front of me, what is on my left, find the door, read this document, read the medicine label, start looking around, stop looking, start obstacle mode.\n\n" +
                         "Screen: read my screen, read the heading, read the next paragraph, what buttons are available, describe this screen.\n\n" +
                         "Daily: what is today's date, what is the weather, today's news, how far is Vijayawada from Hyderabad, find the nearest hospital, gold price, exchange rate.\n\n" +
@@ -534,7 +534,7 @@ class SettingsActivity : AppCompatActivity() {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Licenses and attribution")
                 .setMessage(
-                    "Aura AI is Apache-2.0 licensed.\n\n" +
+                    "Milo is Apache-2.0 licensed.\n\n" +
                         "Built on SpaceJump (Apache-2.0): agent loop, accessibility controller, speech, echo handling, overlay, floating pill.\n\n" +
                         "Parts from Joyride (MIT, Copyright (c) 2026 Thomas Dimson and contributors): Quick Settings tile, home-screen widget, foreground session notification patterns.\n\n" +
                         "Full texts are in THIRD_PARTY_NOTICES.md and the licenses folder of the source."
@@ -542,9 +542,9 @@ class SettingsActivity : AppCompatActivity() {
                 .setPositiveButton("Close", null)
                 .show()
         })
-        helpRows.addView(row("About", "Aura AI ${BuildConfig.VERSION_NAME}") {
+        helpRows.addView(row("About", "Milo ${BuildConfig.VERSION_NAME}") {
             MaterialAlertDialogBuilder(this)
-                .setTitle("Aura AI")
+                .setTitle("Milo")
                 .setMessage("Personal voice assistant with offline wake word, owner voice verification, camera vision, screen narration, daily information, phone controls, reminders, memory and emergency help. Uses your own OpenAI, Gemini or optional OpenRouter API keys. Private personal use.")
                 .setPositiveButton("Close", null)
                 .show()
@@ -675,7 +675,7 @@ class SettingsActivity : AppCompatActivity() {
             .filter { it.first != packageName && !automatic.protects(it.first) }
             .sortedBy { it.second.lowercase() }
         MaterialAlertDialogBuilder(this)
-            .setTitle("Turn off Aura AI access when I open\u2026")
+            .setTitle("Turn off Milo access when I open\u2026")
             .setMultiChoiceItems(
                 apps.map { it.second }.toTypedArray(),
                 BooleanArray(apps.size) { apps[it].first in selected }
@@ -727,7 +727,7 @@ class SettingsActivity : AppCompatActivity() {
             .setTitle("Session log")
             .setView(scrollText(text))
             .setPositiveButton("Copy") { _, _ ->
-                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Aura AI log", text))
+                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Milo log", text))
                 toast("Copied")
             }
             .setNegativeButton("Close", null)

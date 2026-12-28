@@ -11,19 +11,19 @@ import kotlinx.coroutines.delay
 class VoiceEnrollment(private val context: Context, private val capture: VoiceCapture = VoiceCapture(context)) {
 
     /**
-     * Enrolls the owner with 3 short "Hey Aura" recordings (wake templates) and one speech
+     * Enrolls the owner with 3 short "Hey Milo" recordings (wake templates) and one speech
      * sample (speaker profile). [onStep] is called on the calling coroutine for UI prompts.
      */
     suspend fun enroll(onStep: (String) -> Unit): EnrollmentResult {
         val templates = ArrayList<List<DoubleArray>>()
         val extractor = MfccExtractor()
         for (i in 1..3) {
-            onStep("Say \u201CHey Aura\u201D clearly. Recording $i of 3\u2026")
+            onStep("Say \u201CHey Milo\u201D clearly. Recording $i of 3\u2026")
             val pcm = capture.captureSegment(maxMs = 2400, waitForSpeechMs = 4000, silenceMs = 550)
             if (pcm == null) return EnrollmentResult(false, "I didn't hear speech in recording $i. Try again in a quiet place.")
             val frames = extractor.frames(pcm, maxFrames = 120)
             val speech = VoiceMath.speechFrames(pcm)
-            if (speech.size < 5) return EnrollmentResult(false, "Recording $i was too short. Say \u201CHey Aura\u201D a little longer.")
+            if (speech.size < 5) return EnrollmentResult(false, "Recording $i was too short. Say \u201CHey Milo\u201D a little longer.")
             templates.add(VoiceMath.compress(frames))
         }
         onStep("Now say: \u201CThis is my voice. I am the owner of this phone.\u201D")

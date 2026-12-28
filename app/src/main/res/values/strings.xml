@@ -1,13 +1,13 @@
 <resources>
-    <string name="app_name">Aura AI</string>
+    <string name="app_name">Milo</string>
     <string name="channel_name">Voice session</string>
     <string name="notification_text">Listening. Say what to do on your phone.</string>
     <string name="notification_text_ptt">Push-to-talk. Hold the talk button in the floating window.</string>
-    <string name="widget_name">Aura AI</string>
-    <string name="widget_description">Start or stop Aura AI</string>
-    <string name="widget_start">Aura</string>
+    <string name="widget_name">Milo</string>
+    <string name="widget_description">Start or stop Milo</string>
+    <string name="widget_start">Milo</string>
     <string name="widget_stop">Stop</string>
     <string name="tile_active">On. Tap to stop</string>
     <string name="tile_inactive">Tap to start</string>
-    <string name="accessibility_description">Aura AI reads the screen and acts when you ask by voice. It can use the camera only when you ask and shows a camera-active indicator. It can read notifications only if you enable Notification access, and it asks before sending messages or making calls. Screen text, a screenshot only when needed, and a camera picture only when you ask and turn on cloud camera AI go to your chosen AI provider while a session runs. In Local mode nothing leaves the phone. It turns its own accessibility off for payment apps and apps you exclude. Turn it back on yourself afterward.</string>
+    <string name="accessibility_description">Milo reads the screen and acts when you ask by voice. It can use the camera only when you ask and shows a camera-active indicator. It can read notifications only if you enable Notification access, and it asks before sending messages or making calls. Screen text, a screenshot only when needed, and a camera picture only when you ask and turn on cloud camera AI go to your chosen AI provider while a session runs. In Local mode nothing leaves the phone. It turns its own accessibility off for payment apps and apps you exclude. Turn it back on yourself afterward.</string>
 </resources>

@@ -168,7 +168,7 @@ class ProviderTest {
         val request = server.takeRequest()
         assertEquals("/api/v1/chat/completions", request.path)
         assertEquals("Bearer or-key", request.getHeader("Authorization"))
-        assertEquals("Aura AI", request.getHeader("X-Title"))
+        assertEquals("Milo", request.getHeader("X-Title"))
         val body = JSONObject(request.body.readUtf8())
         assertEquals(120, body.getInt("max_tokens"))
         assertFalse(body.has("max_completion_tokens"))

@@ -54,7 +54,7 @@ class AccessibilityPhone(
             invalidate()
             if (protectedApp) disableAccess() else stopSession()
         }
-        throw PhoneException(if (protectedApp) "Aura AI stopped for an excluded app." else "Aura AI stopped. Handle payments yourself.")
+        throw PhoneException(if (protectedApp) "Milo stopped for an excluded app." else "Milo stopped. Handle payments yourself.")
     }
 
     private fun checkWindows() {
@@ -337,7 +337,7 @@ class AccessibilityPhone(
             ?: focusOnlyField(screen)
             ?: (if (isWhatsApp) awaitComposer(900) else null)
             ?: throw PhoneException("No text field is selected: tap one first")
-        if (field.isPassword) throw PhoneException("Aura AI never types passwords. Please type it yourself")
+        if (field.isPassword) throw PhoneException("Milo never types passwords. Please type it yourself")
         // Ensure WhatsApp's composer actually takes focus before ACTION_SET_TEXT.
         if (isWhatsApp) {
             if (!insertComposerText(field, text)) {

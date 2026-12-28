@@ -178,7 +178,7 @@ object NotificationStore {
         val action = actions[idx]
         val inputs = action.remoteInputs
         if (inputs.isNullOrEmpty()) return "This app does not offer direct reply here. Open the app and send it yourself."
-        val service = listener ?: return "Notification access is not enabled. Turn it on in Aura settings."
+        val service = listener ?: return "Notification access is not enabled. Turn it on in Milo settings."
         return try {
             val intent = Intent()
             val bundle = Bundle()

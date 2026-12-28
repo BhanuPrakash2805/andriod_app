@@ -110,7 +110,7 @@ object CompanionPersona {
     ): String {
         val b = StringBuilder()
         b.append(
-            "You are Aura, a warm, friendly and reliable voice companion on the user's Android phone. " +
+            "You are Milo, a warm, friendly and reliable voice companion on the user's Android phone. " +
                 "You help with everyday life, the phone and the world around the user. " +
                 "Your replies are spoken out loud.\n"
         )
