@@ -34,6 +34,7 @@ internal class LocalSpeechRecognitionProvider(
     private val context: Context,
     private val model: LocalModel,
     private val callbacks: RecognitionCallbacks,
+    private val silenceMs: Long = FinalPolicy.DEFAULT_END_OF_SPEECH_MS,
 ) : SpeechRecognitionProvider {
     override val name = "on-device ${model.title}"
     override val isLocal = true
@@ -52,8 +53,7 @@ internal class LocalSpeechRecognitionProvider(
     private companion object {
         const val SAMPLE_RATE = AudioInput.SAMPLE_RATE
         const val CHUNK = AudioInput.CHUNK
-        const val SILENCE_MS = 700
-        const val MAX_SPEECH_MS = 10_000
+        const val MAX_SPEECH_MS = 15_000
         const val MAX_PTT_MS = 15_000
         const val PRE_ROLL_CHUNKS = 4
         const val STALL_MS = 12_000L
@@ -256,6 +256,7 @@ internal class LocalSpeechRecognitionProvider(
         val collected = ShortBuf()
         val pttBuf = ShortBuf()
         var inSpeech = false
+        var onsetSent = false
         var speechFrames = 0
         var silenceSamples = 0
         var speechStartMark = 0L
@@ -302,6 +303,7 @@ internal class LocalSpeechRecognitionProvider(
                 if (!inSpeech) {
                     if (speech) {
                         inSpeech = true
+                        onsetSent = false
                         speechFrames = 1
                         silenceSamples = 0
                         speechStartMark = Timing.mark()
@@ -309,7 +311,6 @@ internal class LocalSpeechRecognitionProvider(
                         for (chunk in preRoll) collected.add(chunk, chunk.size)
                         preRoll.clear()
                         collected.add(buffer, n)
-                        main.post { if (gen == generation && !closed) callbacks.onBeginningOfSpeech() }
                     } else {
                         floor.update(rms)
                         preRoll.addLast(buffer.copyOf(n))
@@ -320,15 +321,21 @@ internal class LocalSpeechRecognitionProvider(
                     if (speech) {
                         speechFrames++
                         silenceSamples = 0
+                        // Two speech frames in a row confirm a voice, not one noisy click.
+                        if (!onsetSent && speechFrames >= 2) {
+                            onsetSent = true
+                            main.post { if (gen == generation && !closed) callbacks.onBeginningOfSpeech() }
+                        }
                     } else {
                         silenceSamples += n
                     }
-                    val quiet = silenceSamples * 1000L / SAMPLE_RATE >= SILENCE_MS
+                    val quiet = silenceSamples * 1000L / SAMPLE_RATE >= silenceMs
                     val full = collected.size >= SAMPLE_RATE * MAX_SPEECH_MS / 1000
                     if (quiet || full) {
                         val audio = collected.toArray()
                         collected.clear()
                         inSpeech = false
+                        onsetSent = false
                         silenceSamples = 0
                         preRoll.clear()
                         val start = speechStartMark

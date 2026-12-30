@@ -9,6 +9,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.aura.ai.agent.Utterance
 import com.aura.ai.diag.Timing
 
 /**
@@ -22,6 +23,7 @@ internal class CloudSpeechRecognitionProvider(
     private val context: Context,
     private val callbacks: RecognitionCallbacks,
     private val choose: (List<String>) -> String,
+    private val sentenceGapMs: Long = FinalPolicy.DEFAULT_END_OF_SPEECH_MS,
 ) : SpeechRecognitionProvider {
     override val name = "cloud"
     override val isLocal = false
@@ -35,8 +37,8 @@ internal class CloudSpeechRecognitionProvider(
     private companion object {
         const val RESTART_MS = 50L
         const val STALE_LISTENER_MS = 12_000L
-        /** How long the words may stay the same before the sentence is taken as finished. */
-        const val SENTENCE_GAP_MS = 1500L
+        /** Extra wait after an unfinished word ("open the") for a natural pause. */
+        const val PAUSE_EXTRA_MS = 600L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -308,7 +310,8 @@ internal class CloudSpeechRecognitionProvider(
                 if (text != lastPartial) {
                     lastPartial = text
                     handler.removeCallbacks(endSentence)
-                    handler.postDelayed(endSentence, SENTENCE_GAP_MS)
+                    val gap = if (Utterance.unfinished(text)) sentenceGapMs + PAUSE_EXTRA_MS else sentenceGapMs
+                    handler.postDelayed(endSentence, gap)
                 }
             }
         }
@@ -350,7 +353,6 @@ internal class CloudSpeechRecognitionProvider(
             finishInput()
             handler.removeCallbacks(endSentence)
             lastPartial = ""
-            if (heardInSentence) callbacks.onFinal("", emptyList())
             heardInSentence = false
             callbacks.onEndOfSpeech()
             val failure = when (error) {
