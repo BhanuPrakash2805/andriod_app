@@ -8,9 +8,11 @@ package com.aura.ai.agent
  * - Online (cloud) recognition is used only when the user allowed it, the internet works and
  *   the phone has a speech service.
  * - Otherwise the on-device model is used if it is installed for the chosen language.
- * - If the online recognizer loses the internet, the on-device model takes over once. When no
- *   model is installed (or the language has no on-device model), listening stops with a clear
- *   message. It never goes back to the online recognizer in the same session.
+ * - If the online recognizer fails (network or server error, or internet lost), the on-device
+ *   model takes over once when it is installed. When no model is installed (or the language has
+ *   no on-device model), errors are retried a bounded number of times, or listening stops with
+ *   a clear message when the internet is gone. It never goes back to the online recognizer in
+ *   the same session.
  * - Only recoverable errors are retried, a bounded number of times, with growing waits.
  */
 object ListenMode {
@@ -120,7 +122,9 @@ object ListenMode {
             retryOrStop(attempts)
         }
         Failure.NETWORK, Failure.SERVER -> when {
-            provider == Provider.CLOUD && !hasInternet && localModelInstalled -> Action.SwitchProvider(Provider.LOCAL)
+            // The online recognizer failed, not only when the internet is gone: use the
+            // installed on-device model once so speech continues.
+            provider == Provider.CLOUD && localModelSupported && localModelInstalled -> Action.SwitchProvider(Provider.LOCAL)
             provider == Provider.CLOUD && !hasInternet -> Action.Stop(localUnavailableMessage(languageName, localModelSupported, cloudConsent))
             else -> retryOrStop(attempts)
         }

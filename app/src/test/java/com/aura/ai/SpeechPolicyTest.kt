@@ -73,11 +73,23 @@ class SpeechPolicyTest {
         fun action(failure: Failure, attempts: Int = 1, provider: Provider = Provider.CLOUD, internet: Boolean = true, local: Boolean = true, consent: Boolean = true, supported: Boolean = true) =
             ListenMode.actionFor(provider, failure, internet, consent, supported, local, "English (India)", attempts)
 
-        assertEquals(Action.Retry(500), action(Failure.SERVER, attempts = 1))
-        assertEquals(Action.Retry(1000), action(Failure.SERVER, attempts = 2))
+        assertEquals(Action.Retry(500), action(Failure.SERVER, attempts = 1, local = false))
+        assertEquals(Action.Retry(1000), action(Failure.SERVER, attempts = 2, local = false))
         assertEquals(Action.Retry(4000), action(Failure.BUSY, attempts = 4))
         assertTrue(action(Failure.OTHER, attempts = 5) is Action.Stop)
-        assertTrue(action(Failure.NETWORK, attempts = 5) is Action.Stop)
+        assertTrue(action(Failure.NETWORK, attempts = 5, local = false) is Action.Stop)
+    }
+
+    @Test fun cloudErrorsFallBackToOfflineEvenWithInternet() {
+        fun action(failure: Failure, local: Boolean) =
+            ListenMode.actionFor(Provider.CLOUD, failure, hasInternet = true, cloudConsent = true,
+                localModelSupported = true, localModelInstalled = local, languageName = "Telugu-English", attempts = 1)
+        // Server or network errors with internet present still fall back to the installed model once.
+        assertEquals(Action.SwitchProvider(Provider.LOCAL), action(Failure.SERVER, local = true))
+        assertEquals(Action.SwitchProvider(Provider.LOCAL), action(Failure.NETWORK, local = true))
+        // No model installed: retry with backoff instead of switching.
+        assertEquals(Action.Retry(500), action(Failure.SERVER, local = false))
+        assertEquals(Action.Retry(500), action(Failure.NETWORK, local = false))
     }
 
     @Test fun normalSilenceRestartsAtOnce() {
