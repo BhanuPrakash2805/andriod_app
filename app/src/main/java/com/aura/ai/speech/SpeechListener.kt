@@ -7,6 +7,7 @@ import android.speech.SpeechRecognizer
 import com.aura.ai.agent.LanguageGuess
 import com.aura.ai.agent.ListenMode
 import com.aura.ai.agent.SpeechLanguage
+import com.aura.ai.diag.Timing
 import com.aura.ai.ui.Names
 
 /**
@@ -91,6 +92,11 @@ class SpeechListener(
     private var lastPartialAt = 0L
     /** When the current listening round became ready. */
     private var listeningSince = 0L
+    /** Timing marks for the current listening request: stage names and milliseconds only. */
+    private var listenMark = 0L
+    private var listenRecorded = false
+    private var partialMarked = false
+    private var fallbackMark = 0L
     /** What SpaceJump is saying right now, or null when it is quiet. */
     var speaking: String? = null
         set(value) {
@@ -104,6 +110,41 @@ class SpeechListener(
     private fun elapsed(): Long = android.os.SystemClock.elapsedRealtime()
 
     private fun languageName(): String = Names.language(language)
+
+    private fun markRound() {
+        listenMark = Timing.mark()
+        listenRecorded = false
+        partialMarked = false
+    }
+
+    private fun recordReady() {
+        if (!listenRecorded && listenMark > 0L) {
+            Timing.record("listen_start", listenMark)
+            listenRecorded = true
+        }
+        if (fallbackMark > 0L) {
+            Timing.record("fallback", fallbackMark)
+            fallbackMark = 0L
+        }
+    }
+
+    private fun markPartial() {
+        if (!partialMarked && listenMark > 0L) {
+            Timing.record("partial", listenMark)
+            partialMarked = true
+        }
+    }
+
+    private fun markFinal() {
+        if (listenMark > 0L) {
+            Timing.record("final", listenMark)
+            listenMark = 0L
+        }
+    }
+
+    private fun markError() {
+        if (listenMark > 0L) Timing.record("provider_error", listenMark)
+    }
 
     /** In Auto, the cloud language to ask for; the last language heard, or English first. */
     private fun cloudLanguage(): String = if (language == SpeechLanguage.AUTO) autoLanguage else SpeechLanguage.listenAs(language)
@@ -153,6 +194,7 @@ class SpeechListener(
             if (provider.isListening) return@Runnable
             provider.bias = bias
             if (activeKind == ListenMode.Provider.CLOUD) provider.language = cloudLanguage()
+            markRound()
             provider.start()
         }
         restartTask = task
@@ -191,6 +233,7 @@ class SpeechListener(
         provider.language = if (kind == ListenMode.Provider.CLOUD) cloudLanguage() else language
         active = provider
         onNote(if (pushToTalk) "Push-to-talk: hold the mic button to speak" else "Microphone on: continuous listening")
+        markRound()
         provider.start()
     }
 
@@ -201,6 +244,7 @@ class SpeechListener(
             if (!current()) return
             // Do not clear the retry budget here: a recognizer can become ready and fail at once.
             listeningSince = elapsed()
+            recordReady()
             if (waiting || firstReady) {
                 waiting = false
                 firstReady = false
@@ -222,6 +266,7 @@ class SpeechListener(
             if (ownVoice(text)) return
             lastPartial = text
             lastPartialAt = elapsed()
+            markPartial()
             this@SpeechListener.onPartial(text)
         }
 
@@ -247,6 +292,7 @@ class SpeechListener(
                 }
                 lastPartial = ""
                 lastPartialAt = 0L
+                markFinal()
                 followLanguage(settled)
                 if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
             }
@@ -289,6 +335,7 @@ class SpeechListener(
         lastPartial = ""
         lastPartialAt = 0L
         attempts = 0
+        markFinal()
         followLanguage(text)
         if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
         onNote("Used the last partial words as the sentence")
@@ -326,6 +373,7 @@ class SpeechListener(
         // so one bad moment does not leave the session stuck in a retry loop.
         if (listeningSince > 0L && elapsed() - listeningSince >= STABLE_LISTEN_MS) attempts = 0
         attempts++
+        markError()
         onNote("Speech recognizer error: ${mapped.name.lowercase()}${if (detail != null) " ($detail)" else ""}")
         val action = ListenMode.actionFor(
             provider = kind,
@@ -352,8 +400,9 @@ class SpeechListener(
                         if (model == null || !LocalSpeechModels.isInstalled(context, model)) {
                             stopWithProblem(ListenMode.localUnavailableMessage(languageName(), modelSupported, cloudSpeechAllowed))
                         } else {
-                            onNote("Internet lost: switching to the offline recognizer (${model.title})")
+                            onNote("Speech recognizer failed: switching to the offline recognizer (${model.title})")
                             waiting = true
+                            fallbackMark = Timing.mark()
                             switchTo(ListenMode.Provider.LOCAL, model)
                         }
                     }
@@ -363,6 +412,7 @@ class SpeechListener(
                         } else {
                             onNote("Offline model not usable: using cloud speech recognition")
                             waiting = true
+                            fallbackMark = Timing.mark()
                             switchTo(ListenMode.Provider.CLOUD, null)
                         }
                     }

@@ -9,6 +9,7 @@ import com.aura.ai.core.contract.StageSpan
 import com.aura.ai.core.contract.TraceId
 import com.aura.ai.core.diag.DiagnosticFormatter
 import com.aura.ai.core.diag.Redaction
+import com.aura.ai.diag.Timing
 import com.aura.ai.service.SessionBusDiagnosticsSink
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -78,6 +79,16 @@ class RedactionTest {
         val joined = lines.joinToString(" ")
         for (privateSample in listOf("Ravi", "9876543210", "password", "sk-abc")) {
             assertFalse(joined.contains(privateSample))
+        }
+    }
+
+    @Test
+    fun voiceStageTimingLinesCarryNoSpeechText() {
+        // Stage timings record names and milliseconds only; legacy log scrub keeps them unchanged.
+        for (stage in listOf("listen_start", "partial", "final", "provider_error", "fallback")) {
+            val line = Timing.format(stage, 12.5)
+            assertTrue(line, line.contains("$stage: 12.5 ms"))
+            assertEquals(line, Redaction.scrub(line))
         }
     }
 
