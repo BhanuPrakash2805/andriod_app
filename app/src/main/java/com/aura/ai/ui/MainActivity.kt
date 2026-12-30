@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleFromWidget() {
         if (SessionBus.running.value) {
-            AuraService.instance?.stopSession()
+            AuraService.instance?.stopSession("Stop button in Milo")
             refresh()
         } else {
             onTalk()
@@ -154,7 +154,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onTalk(pushToTalk: Boolean = false) {
         if (SessionBus.running.value) {
-            AuraService.instance?.stopSession()
+            AuraService.instance?.stopSession("Stop button in Milo")
             refresh()
             return
         }
@@ -191,7 +191,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
-        findViewById<View>(R.id.payment_off).visibility = if (Setup.accessibilityOn()) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.payment_off).visibility = if (Setup.accessibilityOn(this)) View.VISIBLE else View.GONE
         if (!::talk.isInitialized) return
         val running = SessionBus.running.value
         val missing = Setup.missing(this, secrets, settings)

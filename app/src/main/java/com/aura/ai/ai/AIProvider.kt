@@ -14,22 +14,48 @@ import com.aura.ai.model.PlannerException
 /** Token counts reported by the provider for one request. */
 data class AIUsage(val inputTokens: Int = 0, val outputTokens: Int = 0)
 
+/** One earlier chat turn, sent as real chat history. Role is "user" or "model". */
+data class ChatTurn(val role: String, val text: String)
+
 /** One plain-text request: a system instruction, the user text and an optional JPEG image. */
 data class GenerationRequest(
     val system: String,
     val user: String,
     val image: ByteArray? = null,
-    val maxTokens: Int = 400,
+    /** 0 means "use the provider's configured answer limit". */
+    val maxTokens: Int = 0,
     val temperature: Double? = null,
+    /** Earlier turns, oldest first. Sent as chat history, not pasted into the system prompt. */
+    val history: List<ChatTurn> = emptyList(),
 )
 
-data class GenerationResult(val text: String, val usage: AIUsage? = null)
+data class GenerationResult(
+    val text: String,
+    val usage: AIUsage? = null,
+    /** True when the provider stopped because the answer length limit was reached. */
+    val truncated: Boolean = false,
+)
 
 /** Result of a connection test, shown in Settings. */
 data class ConnectionTest(val ok: Boolean, val message: String)
 
+/** What kind of provider failure happened, so callers can show the right message. */
+enum class ProviderErrorKind { HTTP, AUTH, MODEL, RATE_LIMIT, NETWORK, TIMEOUT, SERVER, INVALID_RESPONSE, UNKNOWN }
+
+/**
+ * Safe per-request provider diagnostics sink. Empty by default so pure unit tests need no
+ * Android logging. The Android service sets it to logcat once. Lines never contain the API
+ * key, headers or message text.
+ */
+object ProviderDiagnostics {
+    @Volatile var sink: (String) -> Unit = {}
+}
+
 /** A provider error with a message that is safe to show and to speak. */
-open class ProviderException(message: String) : Exception(message)
+open class ProviderException(
+    message: String,
+    val kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN,
+) : Exception(message)
 
 /**
  * One AI backend. Every provider (local, OpenAI, Gemini, OpenRouter) implements this.
@@ -100,6 +126,7 @@ abstract class BaseAIProvider : AIProvider {
 
     override suspend fun planActions(request: PlanRequest, onMove: suspend (Move) -> Unit) {
         val parser = MoveStream()
+        var moves = 0
         try {
             stream(
                 GenerationRequest(
@@ -109,10 +136,17 @@ abstract class BaseAIProvider : AIProvider {
                     maxTokens = maxTokens,
                 )
             ) { delta ->
-                for (move in parser.push(delta)) onMove(move)
+                for (move in parser.push(delta)) {
+                    moves++
+                    onMove(move)
+                }
             }
         } catch (e: ProviderException) {
             throw PlannerException(e.message ?: "$displayName failed")
+        }
+        // A malformed action request is never dropped silently.
+        if (moves == 0 && parser.dropped > 0) {
+            throw PlannerException("$displayName sent an action I could not read, so I stopped")
         }
     }
 }

@@ -403,7 +403,17 @@ class AssistantRouter(
                     if (sentenceHook.invoke(handle, sentence)) streamed = true else interrupted = true
                 }
             } else null
-            val reply = search.answer(resolved, p, persona, emit)
+            val reply = try {
+                search.answer(resolved, p, persona, emit, conversation.chatTurns())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: com.aura.ai.ai.ProviderException) {
+                // An API failure is reported as an error, never shown as a normal answer.
+                handle?.let { token -> endStream?.invoke(token) }
+                val prefix = if (streamed) "I could not finish the answer. " else ""
+                say("${prefix}Problem: ${e.message ?: "the AI provider failed"}")
+                return true
+            }
             val stillLive = handle?.let { token -> endStream?.invoke(token) ?: true } ?: true
             if (!stillLive) interrupted = true
             val disclaimer = SearchParse.medicalLegalFinancial(latin)
@@ -940,7 +950,13 @@ class AssistantRouter(
                     say("Call ${cmd.number}? Say yes to call or no to cancel.")
                 }
             }
-            DeviceCommand.ReadNotifications -> say(NotificationStore.readNotifications())
+            DeviceCommand.ReadNotifications -> {
+                if (!NotificationStore.isAccessEnabled(context)) {
+                    say("Notification access is off. Turn on Notification access for Milo in settings.")
+                } else {
+                    say(NotificationStore.readNotifications())
+                }
+            }
             is DeviceCommand.ReadAppNotifications -> {
                 if (!NotificationStore.isAccessEnabled(context)) {
                     say("Notification access is off. Turn on Notification access for Milo in settings.")
@@ -1201,7 +1217,7 @@ class AssistantRouter(
             }
         }
         if (lat == null || lon == null) {
-            say("I need your city or location permission. Say, remember my home is in Vijayawada, or allow location in Aura settings.")
+            say("I need your city or location permission. Say, remember my home is in Vijayawada, or allow location in Milo settings.")
             return true
         }
         val data = weather.forecast(lat, lon, label ?: "your area")
@@ -1308,7 +1324,7 @@ class AssistantRouter(
                     ?: memory.homePlace()
                     ?: memory.homeCity()?.let { c -> travel.geocode(c)?.let { Place(c, it.lat, it.lon) } }
                 if (origin == null) {
-                    say("I need your location permission or a saved home. Say remember my home is in Vijayawada, or allow location in Aura settings.")
+                    say("I need your location permission or a saved home. Say remember my home is in Vijayawada, or allow location in Milo settings.")
                     return true
                 }
                 val to = resolvePlace(query.to)

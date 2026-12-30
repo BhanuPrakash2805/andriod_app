@@ -62,7 +62,12 @@ class SpeechListener(
 
     private companion object {
         const val VOICE_EVERY_MS = 700L
-        const val NORMAL_RESTART_MS = 50L
+        /** Gap between two listening rounds: long enough that the recognizer is no longer busy. */
+        const val NORMAL_RESTART_MS = 350L
+        /** A partial older than this is stale and is not turned into a sentence. */
+        const val PARTIAL_FINALIZE_MS = 5_000L
+        /** Listening this long without an error restores the retry budget. */
+        const val STABLE_LISTEN_MS = 3_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -81,6 +86,11 @@ class SpeechListener(
 
     private var recentSpeech: String? = null
     private var recentUntil = 0L
+    /** Last partial text of the current round and when it arrived. */
+    private var lastPartial: String = ""
+    private var lastPartialAt = 0L
+    /** When the current listening round became ready. */
+    private var listeningSince = 0L
     /** What SpaceJump is saying right now, or null when it is quiet. */
     var speaking: String? = null
         set(value) {
@@ -139,7 +149,8 @@ class SpeechListener(
             if (!running || scheduledToken != token) return@Runnable
             if (pushToTalk) return@Runnable
             val provider = active ?: return@Runnable
-            if (activeKind == ListenMode.Provider.LOCAL && provider.isListening) return@Runnable
+            // Never start a second round while the recognizer is still listening (avoids busy errors).
+            if (provider.isListening) return@Runnable
             provider.bias = bias
             if (activeKind == ListenMode.Provider.CLOUD) provider.language = cloudLanguage()
             provider.start()
@@ -188,7 +199,8 @@ class SpeechListener(
 
         override fun onReady() {
             if (!current()) return
-            attempts = 0
+            // Do not clear the retry budget here: a recognizer can become ready and fail at once.
+            listeningSince = elapsed()
             if (waiting || firstReady) {
                 waiting = false
                 firstReady = false
@@ -207,7 +219,10 @@ class SpeechListener(
 
         override fun onPartial(text: String) {
             if (!current() || text.isBlank()) return
-            if (!ownVoice(text)) this@SpeechListener.onPartial(text)
+            if (ownVoice(text)) return
+            lastPartial = text
+            lastPartialAt = elapsed()
+            this@SpeechListener.onPartial(text)
         }
 
         override fun onFinal(text: String, alternatives: List<String>) {
@@ -220,6 +235,8 @@ class SpeechListener(
             if (text.isBlank() && speaking != null) return
             if (text.isNotBlank()) {
                 attempts = 0
+                lastPartial = ""
+                lastPartialAt = 0L
                 followLanguage(text)
                 if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
             }
@@ -232,6 +249,8 @@ class SpeechListener(
 
         override fun onFinished() {
             if (!current()) return
+            // A round that ends with only partial text keeps that text as the sentence.
+            promotePartial()
             if (activeKind == ListenMode.Provider.CLOUD) scheduleRestart(NORMAL_RESTART_MS)
         }
 
@@ -243,6 +262,28 @@ class SpeechListener(
         override fun onNote(note: String) {
             if (current()) this@SpeechListener.onNote(note)
         }
+    }
+
+    /**
+     * Turns the last partial text into a finished sentence when a round ended without a
+     * final result (timeout, no-match, or a finished round). Returns true when it was used.
+     */
+    private fun promotePartial(): Boolean {
+        if (lastPartial.isBlank()) return false
+        if (elapsed() - lastPartialAt > PARTIAL_FINALIZE_MS) {
+            lastPartial = ""
+            lastPartialAt = 0L
+            return false
+        }
+        val text = lastPartial
+        lastPartial = ""
+        lastPartialAt = 0L
+        attempts = 0
+        followLanguage(text)
+        if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
+        onNote("Used the last partial words as the sentence")
+        onFinal(text, emptyList())
+        return true
     }
 
     private fun handleFailure(failure: RecognitionFailure, detail: String?) {
@@ -261,7 +302,9 @@ class SpeechListener(
             RecognitionFailure.OTHER -> ListenMode.Failure.OTHER
         }
         if (mapped == ListenMode.Failure.NO_MATCH || mapped == ListenMode.Failure.SPEECH_TIMEOUT) {
+            // Silence or a timeout is a normal end of an utterance: recover and listen again.
             attempts = 0
+            promotePartial()
             if (kind == ListenMode.Provider.CLOUD) scheduleRestart(NORMAL_RESTART_MS)
             else if (active?.isListening != true) scheduleRestart(NORMAL_RESTART_MS)
             return
@@ -269,6 +312,9 @@ class SpeechListener(
         val model = LocalSpeechModels.modelFor(language)
         val modelSupported = model != null
         val modelInstalled = model != null && LocalSpeechModels.isInstalled(context, model)
+        // A recognizer that listened well for a few seconds starts a fresh retry budget,
+        // so one bad moment does not leave the session stuck in a retry loop.
+        if (listeningSince > 0L && elapsed() - listeningSince >= STABLE_LISTEN_MS) attempts = 0
         attempts++
         onNote("Speech recognizer error: ${mapped.name.lowercase()}${if (detail != null) " ($detail)" else ""}")
         val action = ListenMode.actionFor(

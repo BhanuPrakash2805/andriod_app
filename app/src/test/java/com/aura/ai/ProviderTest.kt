@@ -284,4 +284,71 @@ class ProviderTest {
         assertEquals("hi", provider.generate(GenerationRequest("s", "u")).text)
         assertEquals("OpenAI", provider.displayName)
     }
+
+    // ---- Phase 2: Gemini chat turns, truncation, error kinds, diagnostics, malformed moves ----
+
+    @Test fun geminiSendsChatTurnsInOrderAndKeepsThemOutOfTheSystemPrompt() = runBlocking {
+        server.enqueue(sse(geminiEvent("He was born in Calcutta.")))
+        gemini().stream(
+            GenerationRequest(
+                "sys prompt", "where was he born",
+                history = listOf(
+                    com.aura.ai.ai.ChatTurn("user", "who wrote the anthem"),
+                    com.aura.ai.ai.ChatTurn("model", "Rabindranath Tagore."),
+                ),
+            )
+        ) {}
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        val contents = body.getJSONArray("contents")
+        assertEquals(3, contents.length())
+        assertEquals("user", contents.getJSONObject(0).getString("role"))
+        assertEquals("model", contents.getJSONObject(1).getString("role"))
+        assertEquals("user", contents.getJSONObject(2).getString("role"))
+        assertTrue(contents.getJSONObject(2).toString().contains("where was he born"))
+        assertFalse(body.getJSONObject("systemInstruction").toString().contains("who wrote the anthem"))
+    }
+
+    @Test fun geminiFlagsATruncatedAnswerAndKeepsTheConfiguredLimit() = runBlocking {
+        val truncated = """{"candidates":[{"content":{"parts":[{"text":"Long answer cut"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":400}}"""
+        server.enqueue(sse(truncated))
+        val result = gemini().stream(GenerationRequest("s", "u")) {}
+        assertTrue(result.truncated)
+        assertEquals("Long answer cut", result.text)
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(400, body.getJSONObject("generationConfig").getInt("maxOutputTokens"))
+    }
+
+    @Test fun geminiRateLimitIsRetriedAndReportedAsRateLimit() = runBlocking {
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"Quota exceeded"}}""")) }
+        val error = runCatching { gemini().stream(GenerationRequest("s", "u")) {} }.exceptionOrNull()
+        assertTrue(error is ProviderException)
+        assertEquals(com.aura.ai.ai.ProviderErrorKind.RATE_LIMIT, (error as ProviderException).kind)
+        assertTrue(error.message!!.contains("rate limited"))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun geminiDiagnosticsNeverContainTheApiKeyOrTheQuestion() = runBlocking {
+        val lines = mutableListOf<String>()
+        com.aura.ai.ai.ProviderDiagnostics.sink = { lines.add(it) }
+        try {
+            server.enqueue(sse(geminiEvent("ok", prompt = 3, candidates = 2)))
+            gemini().stream(GenerationRequest("s", "private question text")) {}
+        } finally {
+            com.aura.ai.ai.ProviderDiagnostics.sink = {}
+        }
+        val all = lines.joinToString("\n")
+        assertTrue(all.contains("model=gemini-4-hydrogen"))
+        assertTrue(all.contains("status=200"))
+        assertTrue(all.contains("in=3"))
+        assertTrue(all.contains("error=unknown") || all.contains("error=" ))
+        assertFalse(all.contains("gem-key"))
+        assertFalse(all.contains("private question text"))
+    }
+
+    @Test fun geminiMalformedActionIsReportedNotDropped() = runBlocking {
+        server.enqueue(sse(geminiEvent("{not a valid action}")))
+        val error = runCatching { gemini().planActions(PlanRequest("tap it", false, emptyList(), screen())) {} }.exceptionOrNull()
+        assertTrue(error is com.aura.ai.model.PlannerException)
+        assertTrue(error!!.message!!.contains("could not read"))
+    }
 }

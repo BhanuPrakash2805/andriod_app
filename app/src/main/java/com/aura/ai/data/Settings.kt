@@ -142,7 +142,7 @@ class AppSettings(private val prefs: SharedPreferences) : SettingsRepository {
 
     /** Maximum answer length in tokens. */
     override var maxTokens: Int
-        get() = prefs.getInt(SettingsKeys.MAX_TOKENS, 400).coerceIn(50, 4000)
+        get() = prefs.getInt(SettingsKeys.MAX_TOKENS, 800).coerceIn(50, 4000)
         set(value) = prefs.edit().putInt(SettingsKeys.MAX_TOKENS, value.coerceIn(50, 4000)).apply()
 
     /** Temperature; a negative value means "provider default". */

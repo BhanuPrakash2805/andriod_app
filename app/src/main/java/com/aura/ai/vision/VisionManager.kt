@@ -96,7 +96,7 @@ class VisionManager(
 
     private fun cameraUsable(): Boolean {
         if (!hasCameraPermission()) {
-            onAnswer("Allow the camera permission in Aura settings first.")
+            onAnswer("Allow the camera permission in Milo settings first.")
             return false
         }
         if (camera.isRunning) return true

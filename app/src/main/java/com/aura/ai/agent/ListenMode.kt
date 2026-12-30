@@ -53,10 +53,10 @@ object ListenMode {
     fun localUnavailableMessage(languageName: String, modelSupported: Boolean, cloudConsent: Boolean): String =
         if (!modelSupported) {
             if (cloudConsent) "No internet, and offline speech recognition is not available for $languageName. Connect to the internet to use online recognition."
-            else "Offline speech recognition is not available for $languageName on this phone. Turn on Cloud speech recognition in Aura settings to use online recognition (needs internet)."
+            else "Offline speech recognition is not available for $languageName on this phone. Turn on Cloud speech recognition in Milo settings to use online recognition (needs internet)."
         } else {
             if (cloudConsent) "No internet, and the offline $languageName model is not installed. Connect to the internet, or install the offline speech model."
-            else "The offline $languageName model is not installed, and cloud speech recognition is off. Turn on Cloud speech recognition in Aura settings, or install the offline speech model."
+            else "The offline $languageName model is not installed, and cloud speech recognition is off. Turn on Cloud speech recognition in Milo settings, or install the offline speech model."
         }
 
     /**

@@ -58,7 +58,6 @@ import com.aura.ai.phone.PaymentApps
 import com.aura.ai.phone.PaymentPolicy
 import com.aura.ai.speech.SpeechListener
 import com.aura.ai.ui.MainActivity
-import com.aura.ai.ui.StatusOverlay
 import com.aura.ai.vision.VisionSessionManager
 import com.aura.ai.voice.HeadsetButton
 import com.aura.ai.voice.VoiceStore
@@ -103,7 +102,7 @@ class AuraService : AccessibilityService() {
     private var speech: SpeechListener? = null
     private var speaker: Speaker? = null
     private var knownApps: List<AppMatch.App> = emptyList()
-    private var overlay: StatusOverlay? = null
+    private var sessionStartedAt = 0L
     private var providerName = ""
     private var continuous = true
     private var router: AssistantRouter? = null
@@ -174,7 +173,7 @@ class AuraService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_PAUSE -> togglePause()
-                else -> if (pilot != null) stopSession() else stopWakeMode()
+                else -> if (pilot != null) stopSession("Notification action") else stopWakeMode()
             }
         }
     }
@@ -192,6 +191,7 @@ class AuraService : AccessibilityService() {
             Log.i("AuraTiming", line)
         }
         preloadCaches()
+        com.aura.ai.ai.ProviderDiagnostics.sink = { line -> Log.i("AuraGemini", line) }
         registerCatalogReceiver()
         ContextCompat.registerReceiver(
             this, actionReceiver, IntentFilter().apply {
@@ -212,7 +212,7 @@ class AuraService : AccessibilityService() {
 
     fun reloadPaymentApps() {
         if (disabling) return
-        stopSession()
+        stopSession("Excluded apps changed")
         payments = PaymentApps.policy(this, app.paymentExclusions.extra())
         if (protectedAppVisible()) turnOffAccess()
     }
@@ -224,7 +224,7 @@ class AuraService : AccessibilityService() {
         try {
             disableSelf()
         } finally {
-            stopSession()
+            stopSession("Accessibility switched off")
             stopWakeMode()
             headset?.stop()
             headset = null
@@ -248,7 +248,7 @@ class AuraService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        stopSession()
+        stopSession("Service destroyed")
         stopWakeMode()
         headset?.stop()
         headset = null
@@ -279,7 +279,7 @@ class AuraService : AccessibilityService() {
     /** Debug builds only: runs one command through the same router and accessibility phone. */
     fun debugRun(text: String) {
         if (!BuildConfig.DEBUG || text.isBlank()) return
-        val hands = phone ?: AccessibilityPhone(this, payments, ::stopSession, ::turnOffAccess).also { phone = it }
+        val hands = phone ?: AccessibilityPhone(this, payments, { stopSession("Payment protection") }, ::turnOffAccess).also { phone = it }
         val settings = app.settings
         val commandRouter = router ?: AssistantRouter(
             context = this,
@@ -390,7 +390,12 @@ class AuraService : AccessibilityService() {
 
     private fun toggleFromHeadset() {
         if (SessionBus.running.value) {
-            stopSession()
+            // A headset media-key event that arrives right after start must not end the new session.
+            if (sessionStartedAt > 0L && SystemClock.elapsedRealtime() - sessionStartedAt < 1500L) {
+                SessionBus.add("Headset button ignored right after session start")
+                return
+            }
+            stopSession("Headset button")
             return
         }
         val problem = startSession()
@@ -415,7 +420,7 @@ class AuraService : AccessibilityService() {
         }
         val settings = app.settings
         if (settings.voiceVerification && !wakeVerified && !app.voiceStore.hasProfile()) {
-            return "Enroll your voice in Aura settings first"
+            return "Enroll your voice in Milo settings first"
         }
         val secrets = app.secrets
         val providers = ProviderFactory.createWithBackup(settings, secrets)
@@ -429,7 +434,7 @@ class AuraService : AccessibilityService() {
         stopWakeLoopOnly(waitForRelease = true)
         warmTts?.quiet()
 
-        val hands = AccessibilityPhone(this, payments, ::stopSession, ::turnOffAccess)
+        val hands = AccessibilityPhone(this, payments, { stopSession("Payment protection") }, ::turnOffAccess)
         startForegroundNotice(settings)
 
         val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -444,21 +449,9 @@ class AuraService : AccessibilityService() {
         SessionBus.reply.value = ""
         SessionBus.resetSession()
 
-        val statusOverlay = StatusOverlay(
-            context = this,
-            settings = settings,
-            onStop = { pilot?.stop() },
-            onCancel = { pilot?.cancelCountdown() },
-            onPauseToggle = { togglePause() },
-            onPushTalk = { down ->
-                SessionBus.micActive.value = down
-                statusOverlayMeta(mainProvider)
-                speech?.let { if (down) it.pushDown() else it.pushUp() }
-            },
-        )
-        overlay = statusOverlay
-        statusOverlay.updateMeta(providerName, continuous, false, false)
-        statusOverlay.show()
+        // The session UI is the foreground notification (Dynamic Island style), not a floating window.
+        // There is no overlay permission and no window drawn over other apps.
+        setStatus(AgentStatus(Phase.LISTENING, "Starting"))
 
         // Session clock: speech, each task step and each finished reply count as activity.
         val activity = SessionActivity(SystemClock.elapsedRealtime())
@@ -495,10 +488,7 @@ class AuraService : AccessibilityService() {
             phone = hands,
             planner = planner,
             scope = sessionScope,
-            onStatus = { status ->
-                SessionBus.status.value = status
-                statusOverlay.update(status)
-            },
+            onStatus = { status -> setStatus(status) },
             log = { SessionBus.add(it) },
             selfPkg = packageName,
             onStep = { what, detail ->
@@ -506,7 +496,7 @@ class AuraService : AccessibilityService() {
                 if (what == "Answered" || what == "Done") {
                     if (detail.isNotBlank()) {
                         SessionBus.reply.value = detail
-                        statusOverlay.updateReply(detail)
+                        updateNotification("Answer", detail)
                     }
                 }
                 if (what == "Refused" || what == "Problem") SessionBus.add("$what: $detail")
@@ -561,7 +551,6 @@ class AuraService : AccessibilityService() {
         val history = app.history
         fun heardSpeech() {
             activity.speech(SystemClock.elapsedRealtime())
-            statusOverlay.keepScreenOn(true)
         }
 
         val listener = SpeechListener(
@@ -572,7 +561,7 @@ class AuraService : AccessibilityService() {
                 if (clean.isNotBlank()) {
                     heardSpeech()
                     SessionBus.heard.value = clean
-                    statusOverlay.updateHeard(clean)
+                    setHeard(clean)
                     // Avoid Pilot launching WhatsApp mid-sentence while AssistantRouter handles the final command.
                     if (!MessageCommandParser.looksLikeWhatsAppSend(clean)) {
                         agent.onHeard(clean, final = false)
@@ -584,7 +573,7 @@ class AuraService : AccessibilityService() {
                 if (clean.isNotBlank()) {
                     heardSpeech()
                     SessionBus.heard.value = clean
-                    statusOverlay.updateHeard(clean)
+                    setHeard(clean)
                     history.add(clean)
                 }
                 val also = others.map { WakePhrase.strip(it) }.filter { it.isNotBlank() && it != clean }.take(3)
@@ -625,7 +614,8 @@ class AuraService : AccessibilityService() {
             },
             onProblem = { problem ->
                 SessionBus.add(problem)
-                statusOverlay.update(AgentStatus(Phase.ERROR, "Speech", problem))
+                SessionBus.micActive.value = false
+                setStatus(AgentStatus(Phase.ERROR, "Speech problem", problem))
             },
             onNote = { note -> SessionBus.add(note) },
             choose = { guesses -> Hearing.pick(guesses, knownApps) },
@@ -644,10 +634,10 @@ class AuraService : AccessibilityService() {
             onSpeechEnd = { activity.speechEnded(SystemClock.elapsedRealtime()) },
             cloudSpeechAllowed = settings.cloudSpeechConsent,
             onListening = {
-                statusOverlay.update(AgentStatus(Phase.LISTENING, "Listening"))
+                setStatus(AgentStatus(Phase.LISTENING, "Listening"))
             },
             onWaiting = { reason ->
-                statusOverlay.update(AgentStatus(Phase.LISTENING, "Waiting to retry", reason))
+                setStatus(AgentStatus(Phase.LISTENING, "Waiting to retry", reason))
             },
         )
         listener.pushToTalk = !continuous
@@ -666,27 +656,20 @@ class AuraService : AccessibilityService() {
                     speech?.ensureListening()
                 }
                 val now = SystemClock.elapsedRealtime()
-                statusOverlay.keepScreenOn(activity.keepScreenOn(now))
-                statusOverlay.updateMeta(
-                    providerName,
-                    if (continuous) true else SessionBus.micActive.value,
-                    SessionBus.captureActive.value,
-                    SessionBus.cameraActive.value,
-                )
                 val quiet = activity.quietTime(now, agent.busy || agent.isPaused)
                 if (quiet > IDLE_STOP_MS) {
                     SessionBus.add("No speech for 5 minutes, so the session stopped")
-                    stopSession()
+                    stopSession("No speech for 5 minutes")
                     break
                 }
                 if (quiet > IDLE_STOP_MS - IDLE_WARN_MS) {
                     if (!warned) {
                         warned = true
-                        statusOverlay.update(AgentStatus(Phase.LISTENING, "Still listening?", "I'll stop in 30 seconds if I hear nothing"))
+                        setStatus(AgentStatus(Phase.LISTENING, "Still listening?", "I'll stop in 30 seconds if I hear nothing"))
                     }
                 } else if (warned) {
                     warned = false
-                    statusOverlay.update(SessionBus.status.value)
+                    setStatus(SessionBus.status.value)
                 }
             }
         }
@@ -707,7 +690,7 @@ class AuraService : AccessibilityService() {
                         SessionBus.add("Voice verification failed: session stopped")
                         voice.say("I could not verify your voice. This session will stop.")
                         delay(2200)
-                        stopSession()
+                        stopSession("Voice verification failed")
                     }
                 }
             }
@@ -718,6 +701,7 @@ class AuraService : AccessibilityService() {
         }
 
         SessionBus.running.value = true
+        sessionStartedAt = SystemClock.elapsedRealtime()
         val trace = diagnostics.startTrace()
         sessionTrace = trace
         diagnostics.event(trace, EventCode.SESSION_STARTED, SpanOutcome.OK)
@@ -747,8 +731,7 @@ class AuraService : AccessibilityService() {
         router?.rememberAnswer(t)
         SessionBus.reply.value = t
         SessionBus.add("Answer delivered (${t.length} chars)")
-        overlay?.updateReply(t)
-        overlay?.update(AgentStatus(Phase.ACTING, "Answer", t.take(140)))
+        updateNotification("Answer", t)
         SessionBus.step("Answered", t.take(160))
         if (speak) {
             val ttsStart = Timing.mark()
@@ -763,18 +746,12 @@ class AuraService : AccessibilityService() {
             return
         }
         SessionBus.cameraActive.value = active
-        overlay?.updateMeta(
-            providerName,
-            if (continuous) true else SessionBus.micActive.value,
-            SessionBus.captureActive.value,
-            active,
-        )
         val settings = app.settings
         if (active) {
             try {
                 startForeground(
                     NOTIFICATION_ID,
-                    buildNotification("Camera active. Ask what is in front of you, or say stop looking."),
+                    buildNotification("Camera active", "Ask what is in front of you, or say stop looking."),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
                 )
             } catch (e: Exception) {
@@ -782,7 +759,7 @@ class AuraService : AccessibilityService() {
             }
         } else if (SessionBus.running.value) {
             try {
-                startForeground(NOTIFICATION_ID, buildNotification(sessionText(settings)), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                startForeground(NOTIFICATION_ID, buildNotification("Listening", sessionText(settings)), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } catch (e: Exception) {
                 // keep the existing notification
             }
@@ -816,26 +793,35 @@ class AuraService : AccessibilityService() {
         }
     }
 
-    private fun statusOverlayMeta(provider: AIProvider) {
-        overlay?.updateMeta(
-            providerName.ifBlank { provider.displayName },
-            if (continuous) true else SessionBus.micActive.value,
-            SessionBus.captureActive.value,
-            SessionBus.cameraActive.value,
-        )
+    /** Called when the session state changes: updates the island notification. */
+    private fun setStatus(status: AgentStatus) {
+        SessionBus.status.value = status
+        val title = if (status.countdown != null) "${status.label} in ${status.countdown}" else status.label
+        updateNotification(title.ifBlank { "Milo" }, status.detail)
     }
 
-    /** Pause or resume the current task (overlay button or notification action). */
+    private fun setHeard(text: String) {
+        updateNotification("Listening", "\u201C$text\u201D")
+    }
+
+    private fun updateNotification(title: String, text: String) {
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(title, text))
+        } catch (e: Exception) {
+            // The foreground notification from startForeground stays visible.
+        }
+    }
+
+    /** Pause or resume the current task (notification action). */
     fun togglePause() {
         val agent = pilot ?: return
         val next = !agent.isPaused
         agent.setPaused(next)
         SessionBus.paused.value = next
-        overlay?.setPaused(next)
         SessionBus.add(if (next) "Paused" else "Resumed")
     }
 
-    fun stopSession() {
+    fun stopSession(reason: String = "User stopped") {
         if (pilot == null) return
         visionManager?.stopAll()
         visionManager?.shutdown()
@@ -853,8 +839,6 @@ class AuraService : AccessibilityService() {
         phone = null
         scope?.cancel()
         scope = null
-        overlay?.hide()
-        overlay = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         SessionBus.running.value = false
         sessionTrace?.let { diagnostics.event(it, EventCode.SESSION_STOPPED, SpanOutcome.OK) }
@@ -864,7 +848,8 @@ class AuraService : AccessibilityService() {
         SessionBus.reply.value = ""
         SessionBus.heard.value = ""
         SessionBus.status.value = AgentStatus.idle
-        SessionBus.add("Session stopped")
+        sessionStartedAt = 0L
+        SessionBus.add("Session stopped: $reason")
         AuraWidget.refresh(this)
         if (!disabling) syncWakeMode()
     }
@@ -881,7 +866,7 @@ class AuraService : AccessibilityService() {
     private fun sessionText(settings: SettingsRepository): String =
         if (settings.continuousListening) getString(R.string.notification_text) else getString(R.string.notification_text_ptt)
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(title: String, text: String): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
@@ -891,11 +876,18 @@ class AuraService : AccessibilityService() {
         val pause = PendingIntent.getBroadcast(
             this, 2, Intent(ACTION_PAUSE).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE
         )
+        // Dynamic Island style compact notification: status, heard/answer text and a Stop chip.
+        val island = android.widget.RemoteViews(packageName, R.layout.notification_island).apply {
+            setTextViewText(R.id.island_title, title.ifBlank { getString(R.string.app_name) })
+            setTextViewText(R.id.island_text, text)
+            setOnClickPendingIntent(R.id.island_stop, stop)
+        }
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_spacejump)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle(title.ifBlank { getString(R.string.app_name) })
             .setContentText(text)
             .setContentIntent(open)
+            .setCustomContentView(island)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Pause / Resume", pause).build())
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
@@ -913,7 +905,7 @@ class AuraService : AccessibilityService() {
         ensureChannel()
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Wake word active. Say Hey Milo. It works offline."),
+            buildNotification("Wake word", "Say Hey Milo. It works offline."),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
         )
     }
@@ -923,7 +915,7 @@ class AuraService : AccessibilityService() {
         try {
             startForeground(
                 NOTIFICATION_ID,
-                buildNotification(sessionText(settings)),
+                buildNotification("Listening", sessionText(settings)),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
             )
         } catch (e: Exception) {
