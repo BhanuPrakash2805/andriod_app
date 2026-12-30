@@ -86,7 +86,9 @@ class AuraService : AccessibilityService() {
         var instance: AuraService? = null
             private set
 
-        private const val CHANNEL = "session"
+        private const val CHANNEL = "session_island"
+        private const val CHANNEL_WAKE = "wake_word"
+        private const val LEGACY_CHANNEL = "session"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_STOP = "com.aura.ai.STOP_SESSION"
         private const val ACTION_PAUSE = "com.aura.ai.TOGGLE_PAUSE"
@@ -117,6 +119,14 @@ class AuraService : AccessibilityService() {
     private val app: AppContainer by lazy { AppContainer.from(this) }
     private val diagnostics: Diagnostics by lazy { app.newDiagnostics(SessionBusDiagnosticsSink()) }
     private var sessionTrace: TraceContext? = null
+    private var islandStatus: AgentStatus = AgentStatus.idle
+    private var islandSpeaking: String? = null
+    private var islandHeard: String = ""
+    private var lastIslandMode: IslandMode? = null
+    private var lastIslandTitle: String = ""
+    private var lastIslandText: String = ""
+    private var lastIslandAlertAt: Long = 0L
+    private var stopping = false
 
     /** One warm TTS engine for sessions and reminders; avoids rebuilding it every session. */
     private fun voiceEngine(
@@ -435,6 +445,14 @@ class AuraService : AccessibilityService() {
         warmTts?.quiet()
 
         val hands = AccessibilityPhone(this, payments, { stopSession("Payment protection") }, ::turnOffAccess)
+        stopping = false
+        islandStatus = AgentStatus(Phase.LISTENING, "Starting")
+        islandSpeaking = null
+        islandHeard = ""
+        lastIslandMode = null
+        lastIslandTitle = ""
+        lastIslandText = ""
+        lastIslandAlertAt = 0L
         startForegroundNotice(settings)
 
         val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -459,10 +477,12 @@ class AuraService : AccessibilityService() {
             settings.language, settings.speechRate,
             onSpeaking = { text ->
                 speech?.speaking = text
+                islandSpeaking = text
                 if (text == null) {
                     activity.touch(SystemClock.elapsedRealtime())
                     speech?.ensureListening()
                 }
+                renderIsland()
             },
             onVoices = { telugu, needsNetwork ->
                 pilot?.speaksTelugu = telugu
@@ -496,7 +516,6 @@ class AuraService : AccessibilityService() {
                 if (what == "Answered" || what == "Done") {
                     if (detail.isNotBlank()) {
                         SessionBus.reply.value = detail
-                        updateNotification("Answer", detail)
                     }
                 }
                 if (what == "Refused" || what == "Problem") SessionBus.add("$what: $detail")
@@ -731,7 +750,7 @@ class AuraService : AccessibilityService() {
         router?.rememberAnswer(t)
         SessionBus.reply.value = t
         SessionBus.add("Answer delivered (${t.length} chars)")
-        updateNotification("Answer", t)
+        renderIsland()
         SessionBus.step("Answered", t.take(160))
         if (speak) {
             val ttsStart = Timing.mark()
@@ -751,7 +770,7 @@ class AuraService : AccessibilityService() {
             try {
                 startForeground(
                     NOTIFICATION_ID,
-                    buildNotification("Camera active", "Ask what is in front of you, or say stop looking."),
+                    buildNotification("Camera active", "Ask what is in front of you, or say stop looking.", alert = false, channel = CHANNEL),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
                 )
             } catch (e: Exception) {
@@ -759,7 +778,16 @@ class AuraService : AccessibilityService() {
             }
         } else if (SessionBus.running.value) {
             try {
-                startForeground(NOTIFICATION_ID, buildNotification("Listening", sessionText(settings)), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                val title = "Listening"
+                val text = sessionText(settings)
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(title, text, alert = false, channel = CHANNEL),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+                lastIslandMode = IslandMode.LISTENING
+                lastIslandTitle = title
+                lastIslandText = text
             } catch (e: Exception) {
                 // keep the existing notification
             }
@@ -796,19 +824,40 @@ class AuraService : AccessibilityService() {
     /** Called when the session state changes: updates the island notification. */
     private fun setStatus(status: AgentStatus) {
         SessionBus.status.value = status
-        val title = if (status.countdown != null) "${status.label} in ${status.countdown}" else status.label
-        updateNotification(title.ifBlank { "Milo" }, status.detail)
+        islandStatus = status
+        if (status.phase != Phase.LISTENING) islandHeard = ""
+        renderIsland()
     }
 
     private fun setHeard(text: String) {
-        updateNotification("Listening", "\u201C$text\u201D")
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        islandHeard = clean
+        renderIsland()
     }
 
-    private fun updateNotification(title: String, text: String) {
+    private fun renderIsland() {
+        if (pilot == null || stopping) return
+        val visual = IslandVisual.of(islandStatus, islandSpeaking, islandHeard, sessionText(app.settings))
+        if (visual.mode == lastIslandMode && visual.title == lastIslandTitle && visual.text == lastIslandText) return
+        val now = SystemClock.elapsedRealtime()
+        val modeChanged = visual.mode != lastIslandMode
+        val textChanged = visual.text != lastIslandText
+        // The heads-up panel folds away after a few seconds. Bring it back on a new state
+        // or on new heard words once it has folded, and update it in place while it is shown.
+        val alert = modeChanged || (textChanged && now - lastIslandAlertAt >= 3500L)
         try {
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(title, text))
+            getSystemService(NotificationManager::class.java).notify(
+                NOTIFICATION_ID,
+                buildNotification(visual.title, visual.text, alert, CHANNEL),
+            )
+            if (alert) lastIslandAlertAt = now
+            lastIslandMode = visual.mode
+            lastIslandTitle = visual.title
+            lastIslandText = visual.text
+            Log.i("AuraIsland", "island_show mode=${visual.mode} alert=$alert")
         } catch (e: Exception) {
-            // The foreground notification from startForeground stays visible.
+            Log.w("AuraIsland", "island_update_failed ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -823,6 +872,7 @@ class AuraService : AccessibilityService() {
 
     fun stopSession(reason: String = "User stopped") {
         if (pilot == null) return
+        stopping = true
         visionManager?.stopAll()
         visionManager?.shutdown()
         visionManager = null
@@ -840,6 +890,14 @@ class AuraService : AccessibilityService() {
         scope?.cancel()
         scope = null
         stopForeground(STOP_FOREGROUND_REMOVE)
+        islandStatus = AgentStatus.idle
+        islandSpeaking = null
+        islandHeard = ""
+        lastIslandMode = null
+        lastIslandTitle = ""
+        lastIslandText = ""
+        lastIslandAlertAt = 0L
+        Log.i("AuraIsland", "island_hidden reason=${reason.take(40)}")
         SessionBus.running.value = false
         sessionTrace?.let { diagnostics.event(it, EventCode.SESSION_STOPPED, SpanOutcome.OK) }
         sessionTrace = null
@@ -851,6 +909,7 @@ class AuraService : AccessibilityService() {
         sessionStartedAt = 0L
         SessionBus.add("Session stopped: $reason")
         AuraWidget.refresh(this)
+        stopping = false
         if (!disabling) syncWakeMode()
     }
 
@@ -866,7 +925,7 @@ class AuraService : AccessibilityService() {
     private fun sessionText(settings: SettingsRepository): String =
         if (settings.continuousListening) getString(R.string.notification_text) else getString(R.string.notification_text_ptt)
 
-    private fun buildNotification(title: String, text: String): Notification {
+    private fun buildNotification(title: String, text: String, alert: Boolean, channel: String): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
@@ -876,19 +935,17 @@ class AuraService : AccessibilityService() {
         val pause = PendingIntent.getBroadcast(
             this, 2, Intent(ACTION_PAUSE).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE
         )
-        // Dynamic Island style compact notification: status, heard/answer text and a Stop chip.
-        val island = android.widget.RemoteViews(packageName, R.layout.notification_island).apply {
-            setTextViewText(R.id.island_title, title.ifBlank { getString(R.string.app_name) })
-            setTextViewText(R.id.island_text, text)
-            setOnClickPendingIntent(R.id.island_stop, stop)
-        }
-        return Notification.Builder(this, CHANNEL)
+        // Standard ongoing Android notification. No custom island layout and no overlay window.
+        return Notification.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_stat_spacejump)
             .setContentTitle(title.ifBlank { getString(R.string.app_name) })
             .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open)
-            .setCustomContentView(island)
             .setOngoing(true)
+            .setOnlyAlertOnce(!alert)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(Notification.Action.Builder(null, "Pause / Resume", pause).build())
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
@@ -896,30 +953,53 @@ class AuraService : AccessibilityService() {
 
     private fun ensureChannel() {
         val manager = getSystemService(NotificationManager::class.java)
+        val island = NotificationChannel(
+            CHANNEL,
+            getString(R.string.channel_name),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        manager.createNotificationChannel(island)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_WAKE, getString(R.string.channel_wake_name), NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            }
         )
+        // The old low-importance session channel never showed a heads-up island.
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL) }
     }
 
     private fun showWakeNotification() {
         ensureChannel()
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Wake word", "Say Hey Milo. It works offline."),
+            buildNotification("Wake word", "Say Hey Milo. It works offline.", alert = false, channel = CHANNEL_WAKE),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
         )
     }
 
     private fun startForegroundNotice(settings: SettingsRepository) {
         ensureChannel()
+        val title = "Listening"
+        val text = sessionText(settings)
         try {
             startForeground(
                 NOTIFICATION_ID,
-                buildNotification("Listening", sessionText(settings)),
+                buildNotification(title, text, alert = true, channel = CHANNEL),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
             )
+            lastIslandMode = IslandMode.LISTENING
+            lastIslandTitle = title
+            lastIslandText = text
+            lastIslandAlertAt = SystemClock.elapsedRealtime()
+            Log.i("AuraIsland", "island_show mode=LISTENING alert=true")
         } catch (e: Exception) {
             SessionBus.add("Couldn't show the session notification: ${e.message}")
+            Log.w("AuraIsland", "island_start_failed ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 }

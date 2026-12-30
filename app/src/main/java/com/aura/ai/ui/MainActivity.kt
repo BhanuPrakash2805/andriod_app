@@ -6,10 +6,12 @@
 package com.aura.ai.ui
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -60,7 +62,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingContinuous: Boolean? = null
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
-    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { start(pendingContinuous) }
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (notificationsAllowed()) start(pendingContinuous)
+        else guideNotificationPermission()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -174,11 +179,32 @@ class MainActivity : AppCompatActivity() {
         start(pendingContinuous)
     }
 
+    private fun notificationsAllowed(): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        return getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    }
+
+    private fun guideNotificationPermission() {
+        Toast.makeText(this, "Allow notifications for Milo so the listening island can show.", Toast.LENGTH_LONG).show()
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            )
+        }.onFailure { openSettings() }
+    }
+
     private fun start(continuous: Boolean?) {
         val service = AuraService.instance
         if (service == null) {
             Toast.makeText(this, "Turn on Accessibility for Milo in Settings first.", Toast.LENGTH_LONG).show()
             openSettings()
+            return
+        }
+        if (!notificationsAllowed()) {
+            guideNotificationPermission()
             return
         }
         val problem = service.startSession(continuous)
