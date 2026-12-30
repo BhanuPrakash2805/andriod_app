@@ -2,6 +2,11 @@
  * Aura AI — Google Gemini provider.
  * API shape: POST {base}/models/{model}:streamGenerateContent?alt=sse with header
  * x-goog-api-key (ai.google.dev/gemini-api/docs/generate-content, Dec 2026).
+ *
+ * Chat history is sent as real "contents" turns (user / model). Answers that hit the
+ * output token limit are flagged (truncated), never silently cut. Each request writes one
+ * safe diagnostic line: model, HTTP status, timings, finish reason, token counts and
+ * error category. It never logs the API key, headers or message text.
  */
 package com.aura.ai.ai
 
@@ -35,6 +40,7 @@ class GeminiProvider(
 
     companion object {
         const val DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
+        private const val TAG = "AuraGemini"
     }
 
     override val id: String = "gemini"
@@ -53,15 +59,23 @@ class GeminiProvider(
         active?.cancel()
     }
 
-    private class Retryable(message: String) : Exception(message)
+    private class Retryable(message: String, val kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN) : Exception(message)
     private class ImageRejected : Exception()
 
     private fun base(): String = baseUrl.trimEnd('/')
+
+    /** Output token limit: the request may ask for less, never more than the provider limit. */
+    private fun limitFor(request: GenerationRequest): Int = when {
+        maxTokens > 0 && request.maxTokens > 0 -> minOf(request.maxTokens, maxTokens)
+        maxTokens > 0 -> maxTokens
+        else -> request.maxTokens.coerceAtLeast(1)
+    }
 
     override suspend fun stream(request: GenerationRequest, onText: suspend (String) -> Unit): GenerationResult {
         cancelled = false
         var produced = false
         var lastError: String? = null
+        var lastKind = ProviderErrorKind.UNKNOWN
         var tries = 0
         while (tries < 3) {
             tries++
@@ -75,11 +89,12 @@ class GeminiProvider(
                 tries--
             } catch (e: Retryable) {
                 lastError = e.message
+                lastKind = e.kind
                 if (produced || tries >= 3) break
                 delay(400L * tries)
             }
         }
-        throw ProviderException("$displayName: ${lastError ?: "request failed"}")
+        throw ProviderException("$displayName: ${lastError ?: "request failed"}", lastKind)
     }
 
     private suspend fun attemptOnce(
@@ -99,12 +114,25 @@ class GeminiProvider(
                 )
             )
         }
-        val limit = request.maxTokens.coerceAtLeast(1).let { if (maxTokens > 0) minOf(it, maxTokens) else it }
-        val gen = JSONObject().put("maxOutputTokens", limit)
+        val gen = JSONObject().put("maxOutputTokens", limitFor(request))
         (request.temperature ?: temperature)?.let { gen.put("temperature", it) }
+
+        // Real chat turns: earlier user / model messages first, oldest first, then this turn.
+        val contents = JSONArray()
+        for (turn in request.history) {
+            if (turn.text.isBlank()) continue
+            val role = if (turn.role == "model") "model" else "user"
+            contents.put(
+                JSONObject()
+                    .put("role", role)
+                    .put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+            )
+        }
+        contents.put(JSONObject().put("role", "user").put("parts", parts))
+
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", request.system))))
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("contents", contents)
             .put("generationConfig", gen)
 
         val url = "${base()}/models/$model:streamGenerateContent?alt=sse"
@@ -120,11 +148,19 @@ class GeminiProvider(
         val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
         val out = StringBuilder()
         var usage: AIUsage? = null
+        var finish: String? = null
+        val startedNs = System.nanoTime()
+        var firstTokenMs = -1L
+        var status = 0
+        var errorKind = ProviderErrorKind.UNKNOWN
+        var errorText: String? = null
         try {
             return withContext(Dispatchers.IO) {
                 call.execute().use { response ->
+                    status = response.code
                     if (!response.isSuccessful) throw httpError(response, includeImage)
-                    val source = response.body?.source() ?: throw ProviderException("$displayName: empty response")
+                    val source = response.body?.source()
+                        ?: throw ProviderException("$displayName: empty response", ProviderErrorKind.INVALID_RESPONSE)
                     while (true) {
                         val line = source.readUtf8Line() ?: break
                         if (!line.startsWith("data:")) continue
@@ -136,42 +172,82 @@ class GeminiProvider(
                             continue
                         }
                         event.optJSONObject("error")?.let {
-                            throw ProviderException("$displayName: ${it.optString("message").ifBlank { "error" }}")
+                            throw ProviderException(
+                                "$displayName: ${it.optString("message").ifBlank { "error" }}",
+                                ProviderErrorKind.INVALID_RESPONSE,
+                            )
                         }
                         event.optJSONObject("usageMetadata")?.let {
                             usage = AIUsage(it.optInt("promptTokenCount"), it.optInt("candidatesTokenCount"))
                         }
                         val candidate = event.optJSONArray("candidates")?.optJSONObject(0) ?: continue
+                        candidate.optString("finishReason").takeIf { it.isNotBlank() && it != "FINISH_REASON_UNSPECIFIED" }
+                            ?.let { finish = it }
                         val chunkParts = candidate.optJSONObject("content")?.optJSONArray("parts") ?: continue
                         for (i in 0 until chunkParts.length()) {
                             val text = chunkParts.optJSONObject(i)?.optString("text").orEmpty()
                             if (text.isEmpty()) continue
+                            if (firstTokenMs < 0) firstTokenMs = (System.nanoTime() - startedNs) / 1_000_000
                             markProduced()
                             out.append(text)
                             onText(text)
                         }
                     }
                 }
-                GenerationResult(out.toString(), usage)
+                if (out.isEmpty()) {
+                    throw ProviderException("$displayName: empty or blocked response", ProviderErrorKind.INVALID_RESPONSE)
+                }
+                GenerationResult(out.toString(), usage, finish == "MAX_TOKENS")
             }
         } catch (e: CancellationException) {
+            errorKind = ProviderErrorKind.UNKNOWN
+            errorText = "cancelled"
             throw e
         } catch (e: ProviderException) {
+            errorKind = e.kind
+            errorText = e.message
             throw e
         } catch (e: Retryable) {
+            errorKind = e.kind
+            errorText = e.message
             throw e
         } catch (e: ImageRejected) {
             throw e
         } catch (e: SocketTimeoutException) {
             if (cancelled) throw CancellationException("Cancelled")
-            throw Retryable("request timed out after ${timeoutSec}s")
+            errorKind = ProviderErrorKind.TIMEOUT
+            errorText = "request timed out"
+            throw Retryable("request timed out after ${timeoutSec}s", ProviderErrorKind.TIMEOUT)
         } catch (e: IOException) {
             if (cancelled) throw CancellationException("Cancelled")
-            throw Retryable(e.message ?: "network error")
+            errorKind = ProviderErrorKind.NETWORK
+            errorText = e.message ?: "network error"
+            throw Retryable(e.message ?: "network error", ProviderErrorKind.NETWORK)
         } finally {
             cancelHook?.dispose()
             if (active === call) active = null
+            logDiagnostics(status, startedNs, firstTokenMs, finish, usage, out.length, errorKind, errorText)
         }
+    }
+
+    /** Safe per-request diagnostics. Never the API key, headers or message text. */
+    private fun logDiagnostics(
+        status: Int,
+        startedNs: Long,
+        firstTokenMs: Long,
+        finish: String?,
+        usage: AIUsage?,
+        chars: Int,
+        errorKind: ProviderErrorKind,
+        errorText: String?,
+    ) {
+        val totalMs = (System.nanoTime() - startedNs) / 1_000_000
+        val line = "model=$model status=$status first_token_ms=$firstTokenMs total_ms=$totalMs " +
+            "finish=${finish ?: "-"} truncated=${finish == "MAX_TOKENS"} " +
+            "in=${usage?.inputTokens ?: 0} out=${usage?.outputTokens ?: 0} chars=$chars " +
+            "error=${errorKind.name.lowercase()}" +
+            (errorText?.let { " detail=${it.take(80).replace('\n', ' ')}" } ?: "")
+        ProviderDiagnostics.sink(line)
     }
 
     private fun httpError(response: Response, includeImage: Boolean): Exception {
@@ -188,12 +264,18 @@ class GeminiProvider(
         val code = response.code
         if (includeImage && (code == 400 || code == 404) && why.contains("image", ignoreCase = true)) return ImageRejected()
         return when {
-            code == 401 || code == 403 || why.contains("API key", ignoreCase = true) ->
-                ProviderException("$displayName: invalid API key (HTTP $code)")
-            code == 404 -> ProviderException("$displayName: model \"$model\" was not found (HTTP 404)")
-            code == 429 -> Retryable("rate limited or out of quota (HTTP 429)")
-            code == 408 || code >= 500 -> Retryable("HTTP $code")
-            else -> ProviderException("$displayName: HTTP $code ${why.take(120)}".trim())
+            code == 401 || code == 403 || why.contains("API key", ignoreCase = true) -> {
+                if (why.contains("billing", ignoreCase = true) || why.contains("quota", ignoreCase = true)) {
+                    ProviderException("$displayName: billing or quota problem (HTTP $code)", ProviderErrorKind.AUTH)
+                } else {
+                    ProviderException("$displayName: invalid API key (HTTP $code)", ProviderErrorKind.AUTH)
+                }
+            }
+            code == 404 -> ProviderException("$displayName: model \"$model\" was not found (HTTP 404)", ProviderErrorKind.MODEL)
+            code == 429 -> Retryable("rate limited or out of quota (HTTP 429)", ProviderErrorKind.RATE_LIMIT)
+            code == 408 -> Retryable("request timed out (HTTP 408)", ProviderErrorKind.TIMEOUT)
+            code >= 500 -> Retryable("HTTP $code", ProviderErrorKind.SERVER)
+            else -> ProviderException("$displayName: HTTP $code ${why.take(120)}".trim(), ProviderErrorKind.HTTP)
         }
     }
 
@@ -214,9 +296,15 @@ class GeminiProvider(
                             ""
                         }
                         if (response.code == 400 || response.code == 403) {
-                            throw ProviderException("$displayName: ${why.ifBlank { "invalid API key (HTTP ${response.code})" }}")
+                            throw ProviderException(
+                                "$displayName: ${why.ifBlank { "invalid API key (HTTP ${response.code})" }}",
+                                ProviderErrorKind.AUTH,
+                            )
                         }
-                        throw ProviderException("$displayName: HTTP ${response.code} ${why.take(120)}".trim())
+                        throw ProviderException(
+                            "$displayName: HTTP ${response.code} ${why.take(120)}".trim(),
+                            if (response.code == 404) ProviderErrorKind.MODEL else ProviderErrorKind.HTTP,
+                        )
                     }
                     val arr = JSONObject(text).optJSONArray("models") ?: JSONArray()
                     (0 until arr.length()).mapNotNull { i ->
@@ -232,7 +320,7 @@ class GeminiProvider(
             } catch (e: ProviderException) {
                 throw e
             } catch (e: IOException) {
-                throw ProviderException("$displayName: network error: ${e.message ?: "unreachable"}")
+                throw ProviderException("$displayName: network error: ${e.message ?: "unreachable"}", ProviderErrorKind.NETWORK)
             }
         }
     }

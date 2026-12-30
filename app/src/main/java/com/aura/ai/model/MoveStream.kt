@@ -10,6 +10,10 @@ class MoveStream {
     private var inString = false
     private var escaped = false
 
+    /** How many complete JSON objects could not be read as a valid action. */
+    var dropped: Int = 0
+        private set
+
     fun push(delta: String): List<Move> {
         val out = mutableListOf<Move>()
         for (c in delta) {
@@ -30,7 +34,8 @@ class MoveStream {
                 !inString && c == '}' -> {
                     depth--
                     if (depth == 0) {
-                        MoveCodec.decode(buffer.toString())?.let { out.add(it) }
+                        val decoded = MoveCodec.decode(buffer.toString())
+                        if (decoded != null) out.add(decoded) else dropped++
                         buffer.setLength(0)
                     }
                 }

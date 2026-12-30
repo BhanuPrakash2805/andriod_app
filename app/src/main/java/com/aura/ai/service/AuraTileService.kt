@@ -45,7 +45,7 @@ class AuraTileService : TileService() {
     private fun toggle() {
         val service = AuraService.instance
         when {
-            SessionBus.running.value -> service?.stopSession()
+            SessionBus.running.value -> service?.stopSession("Quick Settings tile")
             service == null -> openApp()
             else -> {
                 val problem = service.startSession()

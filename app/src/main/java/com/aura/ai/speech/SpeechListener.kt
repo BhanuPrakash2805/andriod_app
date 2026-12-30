@@ -7,6 +7,7 @@ import android.speech.SpeechRecognizer
 import com.aura.ai.agent.LanguageGuess
 import com.aura.ai.agent.ListenMode
 import com.aura.ai.agent.SpeechLanguage
+import com.aura.ai.diag.Timing
 import com.aura.ai.ui.Names
 
 /**
@@ -45,6 +46,8 @@ class SpeechListener(
     private val onListening: () -> Unit = {},
     /** Called when the recognizer is waiting to retry and cannot listen right now. */
     private val onWaiting: (String) -> Unit = {},
+    /** Silence that ends a sentence. Configurable for tests and slow speakers. */
+    private val endOfSpeechMs: Long = FinalPolicy.DEFAULT_END_OF_SPEECH_MS,
 ) {
     /** App names and command words the recognizer is asked to expect (Android 13 and newer). */
     var bias: List<String> = emptyList()
@@ -62,7 +65,10 @@ class SpeechListener(
 
     private companion object {
         const val VOICE_EVERY_MS = 700L
-        const val NORMAL_RESTART_MS = 50L
+        /** Gap between two listening rounds: long enough that the recognizer is no longer busy. */
+        const val NORMAL_RESTART_MS = 350L
+        /** Listening this long without an error restores the retry budget. */
+        const val STABLE_LISTEN_MS = 3_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -81,6 +87,18 @@ class SpeechListener(
 
     private var recentSpeech: String? = null
     private var recentUntil = 0L
+    /** Decides which words are a complete sentence and stops duplicate delivery. */
+    private val policy = FinalPolicy(endOfSpeechMs = endOfSpeechMs)
+    private var holdTask: Runnable? = null
+    /** Last partial change or end of speech: used to measure the finalisation delay. */
+    private var finalisationMark = 0L
+    /** When the current listening round became ready. */
+    private var listeningSince = 0L
+    /** Timing marks for the current listening request: stage names and milliseconds only. */
+    private var listenMark = 0L
+    private var listenRecorded = false
+    private var partialMarked = false
+    private var fallbackMark = 0L
     /** What SpaceJump is saying right now, or null when it is quiet. */
     var speaking: String? = null
         set(value) {
@@ -94,6 +112,84 @@ class SpeechListener(
     private fun elapsed(): Long = android.os.SystemClock.elapsedRealtime()
 
     private fun languageName(): String = Names.language(language)
+
+    private fun markRound() {
+        listenMark = Timing.mark()
+        listenRecorded = false
+        partialMarked = false
+        policy.beginRound()
+    }
+
+    private fun cancelHold() {
+        holdTask?.let { handler.removeCallbacks(it) }
+        holdTask = null
+    }
+
+    private fun scheduleHold(until: Long) {
+        if (!running) return
+        cancelHold()
+        val myToken = token
+        val task = Runnable {
+            holdTask = null
+            if (!running || myToken != token) return@Runnable
+            handleResult(policy.flush(elapsed()))
+        }
+        holdTask = task
+        val delayMs = (until - elapsed()).coerceAtLeast(0L) + 10L
+        handler.postDelayed(task, delayMs)
+    }
+
+    private fun handleResult(result: FinalPolicy.Result) {
+        when (result) {
+            is FinalPolicy.Result.Deliver -> deliver(result)
+            is FinalPolicy.Result.Wait -> scheduleHold(result.until)
+            FinalPolicy.Result.Dropped -> onNote("Incomplete sentence timed out and was not run")
+            FinalPolicy.Result.Ignore -> Unit
+        }
+    }
+
+    private fun deliver(result: FinalPolicy.Result.Deliver) {
+        attempts = 0
+        if (result.usedPartial) onNote("No final result: used stable, complete partial words as the sentence")
+        if (result.joined) onNote("Joined words from across a short pause as one sentence")
+        markFinal()
+        if (finalisationMark > 0L) {
+            Timing.record("finalisation_delay", finalisationMark)
+            finalisationMark = 0L
+        }
+        followLanguage(result.text)
+        if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
+        this@SpeechListener.onFinal(result.text, result.alternatives)
+    }
+
+    private fun recordReady() {
+        if (!listenRecorded && listenMark > 0L) {
+            Timing.record("listen_start", listenMark)
+            listenRecorded = true
+        }
+        if (fallbackMark > 0L) {
+            Timing.record("fallback", fallbackMark)
+            fallbackMark = 0L
+        }
+    }
+
+    private fun markPartial() {
+        if (!partialMarked && listenMark > 0L) {
+            Timing.record("partial", listenMark)
+            partialMarked = true
+        }
+    }
+
+    private fun markFinal() {
+        if (listenMark > 0L) {
+            Timing.record("final", listenMark)
+            listenMark = 0L
+        }
+    }
+
+    private fun markError() {
+        if (listenMark > 0L) Timing.record("provider_error", listenMark)
+    }
 
     /** In Auto, the cloud language to ask for; the last language heard, or English first. */
     private fun cloudLanguage(): String = if (language == SpeechLanguage.AUTO) autoLanguage else SpeechLanguage.listenAs(language)
@@ -139,9 +235,11 @@ class SpeechListener(
             if (!running || scheduledToken != token) return@Runnable
             if (pushToTalk) return@Runnable
             val provider = active ?: return@Runnable
-            if (activeKind == ListenMode.Provider.LOCAL && provider.isListening) return@Runnable
+            // Never start a second round while the recognizer is still listening (avoids busy errors).
+            if (provider.isListening) return@Runnable
             provider.bias = bias
             if (activeKind == ListenMode.Provider.CLOUD) provider.language = cloudLanguage()
+            markRound()
             provider.start()
         }
         restartTask = task
@@ -151,6 +249,9 @@ class SpeechListener(
     private fun stopInternal() {
         running = false
         cancelRestart()
+        cancelHold()
+        policy.clear()
+        finalisationMark = 0L
         token++
         val provider = active
         active = null
@@ -166,20 +267,24 @@ class SpeechListener(
 
     private fun switchTo(kind: ListenMode.Provider, model: LocalModel?) {
         cancelRestart()
+        cancelHold()
+        policy.clear()
+        finalisationMark = 0L
         val myToken = ++token
         val old = active
         active = null
         activeKind = kind
         runCatching { old?.stop() }
         val provider: SpeechRecognitionProvider = when (kind) {
-            ListenMode.Provider.CLOUD -> CloudSpeechRecognitionProvider(context, callbacks(myToken), choose)
-            ListenMode.Provider.LOCAL -> LocalSpeechRecognitionProvider(context, model!!, callbacks(myToken))
+            ListenMode.Provider.CLOUD -> CloudSpeechRecognitionProvider(context, callbacks(myToken), choose, endOfSpeechMs)
+            ListenMode.Provider.LOCAL -> LocalSpeechRecognitionProvider(context, model!!, callbacks(myToken), endOfSpeechMs)
         }
         provider.bias = bias
         provider.pushToTalk = pushToTalk
         provider.language = if (kind == ListenMode.Provider.CLOUD) cloudLanguage() else language
         active = provider
         onNote(if (pushToTalk) "Push-to-talk: hold the mic button to speak" else "Microphone on: continuous listening")
+        markRound()
         provider.start()
     }
 
@@ -188,7 +293,9 @@ class SpeechListener(
 
         override fun onReady() {
             if (!current()) return
-            attempts = 0
+            // Do not clear the retry budget here: a recognizer can become ready and fail at once.
+            listeningSince = elapsed()
+            recordReady()
             if (waiting || firstReady) {
                 waiting = false
                 firstReady = false
@@ -207,7 +314,11 @@ class SpeechListener(
 
         override fun onPartial(text: String) {
             if (!current() || text.isBlank()) return
-            if (!ownVoice(text)) this@SpeechListener.onPartial(text)
+            if (ownVoice(text)) return
+            val shown = policy.onPartial(text, elapsed()) ?: return
+            finalisationMark = Timing.mark()
+            markPartial()
+            this@SpeechListener.onPartial(shown)
         }
 
         override fun onFinal(text: String, alternatives: List<String>) {
@@ -216,22 +327,20 @@ class SpeechListener(
                 this@SpeechListener.onNote("Ignored while speaking: $text")
                 return
             }
-            // The tail of Aura's own voice is not a user sentence.
+            // The tail of Milo's own voice is not a user sentence.
             if (text.isBlank() && speaking != null) return
-            if (text.isNotBlank()) {
-                attempts = 0
-                followLanguage(text)
-                if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
-            }
-            this@SpeechListener.onFinal(text, alternatives)
+            handleResult(policy.onFinal(text, alternatives, elapsed()))
         }
 
         override fun onEndOfSpeech() {
-            if (current()) this@SpeechListener.onSpeechEnd()
+            if (!current()) return
+            finalisationMark = Timing.mark()
+            this@SpeechListener.onSpeechEnd()
         }
 
         override fun onFinished() {
             if (!current()) return
+            handleResult(policy.onRoundEnd(elapsed()))
             if (activeKind == ListenMode.Provider.CLOUD) scheduleRestart(NORMAL_RESTART_MS)
         }
 
@@ -261,7 +370,9 @@ class SpeechListener(
             RecognitionFailure.OTHER -> ListenMode.Failure.OTHER
         }
         if (mapped == ListenMode.Failure.NO_MATCH || mapped == ListenMode.Failure.SPEECH_TIMEOUT) {
+            // Silence or a timeout is a normal end of an utterance: recover and listen again.
             attempts = 0
+            handleResult(policy.onRoundEnd(elapsed()))
             if (kind == ListenMode.Provider.CLOUD) scheduleRestart(NORMAL_RESTART_MS)
             else if (active?.isListening != true) scheduleRestart(NORMAL_RESTART_MS)
             return
@@ -269,7 +380,14 @@ class SpeechListener(
         val model = LocalSpeechModels.modelFor(language)
         val modelSupported = model != null
         val modelInstalled = model != null && LocalSpeechModels.isInstalled(context, model)
+        // A recognizer that listened well for a few seconds starts a fresh retry budget,
+        // so one bad moment does not leave the session stuck in a retry loop.
+        if (listeningSince > 0L && elapsed() - listeningSince >= STABLE_LISTEN_MS) attempts = 0
         attempts++
+        cancelHold()
+        policy.clear()
+        finalisationMark = 0L
+        markError()
         onNote("Speech recognizer error: ${mapped.name.lowercase()}${if (detail != null) " ($detail)" else ""}")
         val action = ListenMode.actionFor(
             provider = kind,
@@ -296,8 +414,9 @@ class SpeechListener(
                         if (model == null || !LocalSpeechModels.isInstalled(context, model)) {
                             stopWithProblem(ListenMode.localUnavailableMessage(languageName(), modelSupported, cloudSpeechAllowed))
                         } else {
-                            onNote("Internet lost: switching to the offline recognizer (${model.title})")
+                            onNote("Speech recognizer failed: switching to the offline recognizer (${model.title})")
                             waiting = true
+                            fallbackMark = Timing.mark()
                             switchTo(ListenMode.Provider.LOCAL, model)
                         }
                     }
@@ -307,6 +426,7 @@ class SpeechListener(
                         } else {
                             onNote("Offline model not usable: using cloud speech recognition")
                             waiting = true
+                            fallbackMark = Timing.mark()
                             switchTo(ListenMode.Provider.CLOUD, null)
                         }
                     }
@@ -350,6 +470,9 @@ class SpeechListener(
 
     fun start() {
         if (running) return
+        cancelHold()
+        policy.clear()
+        finalisationMark = 0L
         val model = LocalSpeechModels.modelFor(language)
         val modelSupported = model != null
         val modelInstalled = model != null && LocalSpeechModels.isInstalled(context, model)

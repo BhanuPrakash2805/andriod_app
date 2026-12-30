@@ -131,11 +131,17 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun renderSetup() {
         setupRows.removeAllViews()
-        val accessibility = Setup.accessibilityOn()
-        val mic = Setup.micAllowed(this)
-        setupRows.addView(row("Accessibility", if (accessibility) "On" else "Turn on", done = accessibility) {
+        val accessibility = Setup.accessibilityState(this)
+        val accessibilityOn = accessibility != Setup.AccessibilityState.OFF
+        val accessibilityText = when (accessibility) {
+            Setup.AccessibilityState.ENABLED_CONNECTED -> "On"
+            Setup.AccessibilityState.ENABLED_DISCONNECTED -> "On, reconnecting"
+            Setup.AccessibilityState.OFF -> "Turn on"
+        }
+        setupRows.addView(row("Accessibility", accessibilityText, done = accessibilityOn) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
+        val mic = Setup.micAllowed(this)
         setupRows.addView(row("Microphone", if (mic) "Allowed" else "Allow", done = mic) {
             if (mic) openAppSettings() else askMic.launch(Manifest.permission.RECORD_AUDIO)
         })
@@ -145,6 +151,11 @@ class SettingsActivity : AppCompatActivity() {
         setupRows.addView(permissionRow("SMS", Manifest.permission.SEND_SMS))
         setupRows.addView(permissionRow("Calendar", Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
         setupRows.addView(permissionRow("Notifications", Manifest.permission.POST_NOTIFICATIONS))
+        val notifAccess = NotificationStore.isAccessEnabled(this)
+        setupRows.addView(row("Notification access", if (notifAccess) "Allowed" else "Open settings", done = notifAccess) {
+            if (notifAccess) toast("Notification access is allowed. Change it in Android settings")
+            else startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
         setupRows.addView(row("Excluded apps", "Choose") { chooseExcludedApps() })
     }
 
@@ -183,7 +194,7 @@ class SettingsActivity : AppCompatActivity() {
         aiRows.addView(row("Google Maps API key (optional)", secrets.hint("maps"), done = secrets.has("maps")) {
             input(
                 "Google Maps API key",
-                "Optional. Enables traffic-aware routes and Google Places nearby search. Without it, Aura uses OpenStreetMap/OSRM (no live traffic, no toll claims). Stored encrypted on this phone.",
+                "Optional. Enables traffic-aware routes and Google Places nearby search. Without it, Milo uses OpenStreetMap/OSRM (no live traffic, no toll claims). Stored encrypted on this phone.",
                 "",
                 password = true,
                 neutral = { secrets.set("maps", ""); toast("Maps key removed"); render() }
@@ -222,7 +233,7 @@ class SettingsActivity : AppCompatActivity() {
         voiceRows.addView(toggleRow("Wake word \"Hey Milo\"", settings.wakeWordEnabled) { on ->
             settings.wakeWordEnabled = on
             AuraService.instance?.syncWakeMode()
-            toast(if (on) "Wake word is on-device. It needs the enrolled voice and starts while Aura is allowed to listen" else "Wake word is off. Use the Talk button, widget, tile or headset button")
+            toast(if (on) "Wake word is on-device. It needs the enrolled voice and starts while Milo is allowed to listen" else "Wake word is off. Use the Talk button, widget, tile or headset button")
         })
         voiceRows.addView(toggleRow("Verify my voice every session", settings.voiceVerification) { on ->
             settings.voiceVerification = on
@@ -253,7 +264,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("Enroll my voice")
-            .setMessage("Stay in a quiet place. You will say \u201CHey Aura\u201D three times, then one short sentence. Audio is processed on this phone and not kept as recordings.")
+            .setMessage("Stay in a quiet place. You will say \u201CHey Milo\u201D three times, then one short sentence. Audio is processed on this phone and not kept as recordings.")
             .setNegativeButton("Cancel", null)
             .setCancelable(false)
             .create()
@@ -283,7 +294,7 @@ class SettingsActivity : AppCompatActivity() {
             .setPositiveButton("Delete") { _, _ ->
                 VoiceEnrollment(this).delete()
                 AuraService.instance?.let { svc ->
-                    if (SessionBus.running.value) svc.stopSession()
+                    if (SessionBus.running.value) svc.stopSession("Voice profile deleted")
                     svc.syncWakeMode()
                 }
                 toast("Voice profile deleted")
@@ -478,7 +489,7 @@ class SettingsActivity : AppCompatActivity() {
                 .setTitle("Conversation summary")
                 .setMessage(
                     conversationStore.summary().ifBlank {
-                        "No saved conversation summary. Aura saves a short summary when a session ends, encrypted on this phone."
+                        "No saved conversation summary. Milo saves a short summary when a session ends, encrypted on this phone."
                     }
                 )
                 .setNeutralButton("Delete") { _, _ ->
@@ -506,7 +517,7 @@ class SettingsActivity : AppCompatActivity() {
             render()
         })
         privacyRows.addView(row("Stop all sessions", "Stop") {
-            AuraService.instance?.stopSession()
+            AuraService.instance?.stopSession("Stop requested in Settings")
             toast("All sessions stopped")
             render()
         })

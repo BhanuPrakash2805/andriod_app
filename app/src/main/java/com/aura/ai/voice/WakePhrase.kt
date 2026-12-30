@@ -6,7 +6,7 @@ import com.aura.ai.agent.Words
 /** Text-level "Hey Milo" matching for speech transcripts and wake-prefix stripping. */
 object WakePhrase {
     private val greetings = setOf("hey", "hi", "ok", "okay", "hello", "he", "hai", "hay")
-    private val names = setOf("milo", "mylo", "meelo", "mailo", "milow", "mila")
+    private val names = setOf("milo", "mylo", "melo", "meelo", "mailo", "milow", "mila")
 
     fun normalize(text: String): List<String> {
         val latin = Telugu.toLatin(text).lowercase()
@@ -38,7 +38,8 @@ object WakePhrase {
     }
 
     private fun isGreeting(w: String) = greetings.any { close(w, it) }
-    private fun isName(w: String) = names.any { close(w, it) }
+    // Short ordinary words ("milk") must not count as the wake name; longer close spellings still do.
+    private fun isName(w: String) = w in names || (w.length >= 5 && names.any { levenshtein(w, it) <= 1 })
 
     /** True when the first two words are "Hey Milo" (allowing small ASR mistakes). */
     fun startsWith(text: String): Boolean {
@@ -61,19 +62,19 @@ object WakePhrase {
         if (trimmed.isEmpty()) return trimmed
         val tokens = trimmed.split(Regex("\\s+")).toMutableList()
         fun norm(t: String): List<String> = normalize(t)
+        fun rest(from: Int) = tokens.drop(from).joinToString(" ").trimStart(',', '.', ':', '!', '?', ' ', '-').trim()
         if (tokens.size >= 2) {
             val a = norm(tokens[0]).firstOrNull().orEmpty()
             val b = norm(tokens[1]).firstOrNull().orEmpty()
-            if (a.isNotEmpty() && b.isNotEmpty() && isGreeting(a) && isName(b)) {
-                return tokens.drop(2).joinToString(" ").trimStart(',', '.', ':', '!', '?', ' ', '-').trim()
-            }
+            if (a.isNotEmpty() && b.isNotEmpty() && isGreeting(a) && isName(b)) return rest(2)
         }
+        // "Milo, go back" / "మిలో, యూట్యూబ్ ఓపెన్ చేయి": a bare wake name also starts a command.
+        val first = norm(tokens[0]).firstOrNull().orEmpty()
+        if (first.isNotEmpty() && isName(first)) return rest(1)
         // Telugu script can arrive as separate tokens where normalize joins vowel signs; try prefix.
         if (tokens.size >= 3) {
             val pair = norm(tokens[0] + " " + tokens[1])
-            if (pair.size >= 2 && isGreeting(pair[0]) && isName(pair[1])) {
-                return tokens.drop(2).joinToString(" ").trimStart(',', '.', ':', '!', '?', ' ', '-').trim()
-            }
+            if (pair.size >= 2 && isGreeting(pair[0]) && isName(pair[1])) return rest(2)
         }
         return trimmed
     }

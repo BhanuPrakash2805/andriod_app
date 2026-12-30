@@ -57,7 +57,7 @@ class CameraController(private val context: Context) {
     fun start(listener: Listener): Boolean {
         if (running) return true
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            listener.onError("Allow the camera permission in Aura settings first.")
+            listener.onError("Allow the camera permission in Milo settings first.")
             return false
         }
         val manager = context.getSystemService(CameraManager::class.java)
@@ -100,7 +100,7 @@ class CameraController(private val context: Context) {
             }, h)
         } catch (e: SecurityException) {
             running = false
-            listener.onError("The phone blocked camera access in the background. Open Aura on screen and try again.")
+            listener.onError("The phone blocked camera access in the background. Open Milo on screen and try again.")
             return false
         } catch (e: Exception) {
             running = false

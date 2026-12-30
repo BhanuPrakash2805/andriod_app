@@ -1,8 +1,10 @@
 <resources>
     <string name="app_name">Milo</string>
     <string name="channel_name">Voice session</string>
+    <string name="channel_wake_name">Wake word listening</string>
     <string name="notification_text">Listening. Say what to do on your phone.</string>
-    <string name="notification_text_ptt">Push-to-talk. Hold the talk button in the floating window.</string>
+    <string name="notification_text_ptt">Push-to-talk. Hold the talk button in Milo.</string>
+    <string name="notification_page">Milo session</string>
     <string name="widget_name">Milo</string>
     <string name="widget_description">Start or stop Milo</string>
     <string name="widget_start">Milo</string>

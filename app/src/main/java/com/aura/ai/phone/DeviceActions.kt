@@ -193,7 +193,7 @@ class DeviceActions(private val context: Context) {
         val contact = lookupContact(name)
         if (contact != null) return callNumber(contact.second, contact.first, direct)
         if (!granted(Manifest.permission.READ_CONTACTS)) {
-            return "Allow contacts permission in Aura settings, or save the number with: remember ${name}'s number is your number."
+            return "Allow contacts permission in Milo settings, or save the number with: remember ${name}'s number is your number."
         }
         return "I couldn't find a contact named $name."
     }
@@ -221,7 +221,7 @@ class DeviceActions(private val context: Context) {
 
     fun sendSms(number: String, text: String): String {
         if (!granted(Manifest.permission.SEND_SMS)) {
-            return "Allow SMS permission in Aura settings so I can send the message."
+            return "Allow SMS permission in Milo settings so I can send the message."
         }
         val clean = number.replace(Regex("[^0-9+]"), "")
         if (clean.length < 3) return "I don't have a valid phone number for the message."

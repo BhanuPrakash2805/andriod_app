@@ -1,10 +1,14 @@
 package com.aura.ai
 
+import com.aura.ai.agent.FastPath
 import com.aura.ai.agent.ListenMode
 import com.aura.ai.agent.ListenMode.Action
 import com.aura.ai.agent.ListenMode.Failure
 import com.aura.ai.agent.ListenMode.Provider
 import com.aura.ai.agent.Pilot
+import com.aura.ai.assistant.DeviceCommand
+import com.aura.ai.assistant.DeviceCommandParser
+import com.aura.ai.assistant.LocalMatchers
 import com.aura.ai.model.Brief
 import com.aura.ai.model.Element
 import com.aura.ai.model.Move
@@ -79,6 +83,18 @@ class AlsoHeardTest {
             pilot.shutdown()
             scope.cancel()
         }
+    }
+
+    @Test fun localMatchersUseTheOtherGuessWhenTheFirstFails() {
+        assertNull(DeviceCommandParser.parse("check battry"))
+        assertEquals(
+            DeviceCommand.CheckBattery,
+            LocalMatchers.first("check battry", listOf("check battery", "check storage"), DeviceCommandParser::parse),
+        )
+        // The main text wins when it already matches.
+        assertEquals(FastPath.Ask.Open("Chrome"), LocalMatchers.first("open Chrome", listOf("open YouTube"), FastPath::parse))
+        // Blank guesses and the same text again are skipped.
+        assertNull(LocalMatchers.first("check battry", listOf("", "check battry"), DeviceCommandParser::parse))
     }
 
     @Test fun theQuickPathStillNeedsNoModel() = runBlocking {

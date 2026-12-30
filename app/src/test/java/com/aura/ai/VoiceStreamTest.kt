@@ -168,25 +168,51 @@ class VoiceStreamTest {
     }
 
     @Test
-    fun searchKeepsPartialStreamWhenTheConnectionDrops() = runBlocking {
+    fun searchStillCallsTheModelWhenNoSearchResultIsAvailable() = runBlocking {
+        val provider = fakeProvider(listOf("General knowledge answer."))
+        val service = SearchService { emptyList() }
+        val reply = service.answer("what is tested", provider)
+        assertEquals("General knowledge answer.", reply)
+    }
+
+    @Test
+    fun searchSaysWhenTheAnswerWasCutShort() = runBlocking {
+        val provider = object : BaseAIProvider() {
+            override val id: String = "gemini"
+            override val displayName: String = "Gemini"
+            override fun cancel() = Unit
+            override suspend fun getModels(): List<String> = listOf("fake")
+            override suspend fun testConnection(): ConnectionTest = ConnectionTest(true, "ok")
+            override suspend fun stream(request: GenerationRequest, onText: suspend (String) -> Unit): GenerationResult {
+                onText("A long answer that stopped")
+                return GenerationResult("A long answer that stopped", truncated = true)
+            }
+        }
+        val reply = serviceWithHit(provider).answer("what is tested", provider)
+        assertTrue(reply.contains("cut short"))
+    }
+
+    @Test
+    fun searchReportsProviderFailureAfterAPartialStreamInsteadOfPretendingSuccess() = runBlocking {
         val sentences = ArrayList<String>()
         val provider = fakeProvider(listOf("Partial answer. Later ", "unused"), failAfter = 1)
         val service = serviceWithHit(provider)
-        val reply = service.answer("what is tested", provider, "", onSentence = { sentences.add(it) })
-        assertEquals("Partial answer.", reply)
+        val error = runCatching {
+            service.answer("what is tested", provider, "", onSentence = { sentences.add(it) })
+        }.exceptionOrNull()
+        assertTrue(error is com.aura.ai.ai.ProviderException)
         assertEquals(listOf("Partial answer."), sentences)
     }
 
     @Test
-    fun searchFallsBackToTheSnippetWhenNoTextArrives() = runBlocking {
+    fun searchReportsProviderFailureInsteadOfASnippetWhenNoTextArrives() = runBlocking {
         val sentences = ArrayList<String>()
         val provider = fakeProvider(listOf("never"), failAfter = 0)
         val service = serviceWithHit(provider)
-        val reply = service.answer("what is tested", provider, "", onSentence = { sentences.add(it) })
-        assertTrue(reply.contains("Snippet from the page"))
-        assertTrue(reply.contains("example.com"))
+        val error = runCatching {
+            service.answer("what is tested", provider, "", onSentence = { sentences.add(it) })
+        }.exceptionOrNull()
+        assertTrue(error is com.aura.ai.ai.ProviderException)
         assertTrue(sentences.isEmpty())
-        assertNotNull(reply)
-        assertNull(sentences.firstOrNull())
     }
 }

@@ -356,7 +356,7 @@ class StorageCompatibilityTest {
         assertEquals(AppSettings.defaultModel(ProviderKind.OPENAI.id), s.modelFor(ProviderKind.OPENAI.id))
         assertEquals("", s.backupModelFor(ProviderKind.OPENAI.id))
         assertEquals(30, s.timeoutSec)
-        assertEquals(400, s.maxTokens)
+        assertEquals(800, s.maxTokens)
         assertEquals(-1.0, s.temperature, 0.0)
         assertNull(s.temperatureOrNull())
         assertEquals(com.aura.ai.ai.OpenAiProvider.DEFAULT_BASE, s.openaiBaseUrl)

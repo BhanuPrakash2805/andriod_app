@@ -88,6 +88,18 @@ class CompanionTest {
     }
 
     @Test
+    fun chatTurnsKeepRolesInOrderForTheModel() {
+        val orchestrator = ConversationOrchestrator(maxTurns = 10, clock = { 1L })
+        orchestrator.noteUser("first")
+        orchestrator.noteAura("second")
+        orchestrator.noteUser("third")
+        val turns = orchestrator.chatTurns()
+        assertEquals(listOf("user", "model", "user"), turns.map { it.role })
+        assertEquals(listOf("first", "second", "third"), turns.map { it.text })
+        assertEquals(2, orchestrator.chatTurns(limit = 2).size)
+    }
+
+    @Test
     fun referencesResolveOnlyWhenSessionRemembers() {
         val orchestrator = ConversationOrchestrator(clock = { 1L })
         assertTrue(orchestrator.hasUnresolvedReference("Is that place open now?"))

@@ -45,7 +45,7 @@ object CalendarReader {
     }
 
     fun spoken(events: List<String>, label: String, granted: Boolean): String = when {
-        !granted -> "Calendar permission is not allowed. Allow it in Aura settings to hear your events."
+        !granted -> "Calendar permission is not allowed. Allow it in Milo settings to hear your events."
         events.isEmpty() -> "You have no events in your calendar for $label."
         else -> "Your calendar for $label: ${events.take(5).joinToString(". ")}."
     }

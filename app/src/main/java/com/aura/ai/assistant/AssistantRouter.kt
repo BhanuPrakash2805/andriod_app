@@ -17,6 +17,7 @@ import com.aura.ai.accessibility.ScreenNarrator
 import com.aura.ai.accessibility.ScreenQueries
 import com.aura.ai.accessibility.ScreenTask
 import com.aura.ai.agent.FastPath
+import com.aura.ai.agent.QuickCommand
 import com.aura.ai.agent.StatusQuestion
 import com.aura.ai.agent.Telugu
 import com.aura.ai.agent.Words
@@ -65,6 +66,21 @@ import java.time.ZonedDateTime
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+/** Tries the main text first, then only close recognizer guesses, and takes the first local match. */
+internal object LocalMatchers {
+    inline fun <T> first(heard: String, alsoHeard: List<String>, parse: (String) -> T?): T? {
+        parse(heard)?.let { return it }
+        for (raw in alsoHeard) {
+            val guess = WakePhrase.strip(raw).trim()
+            if (guess.isEmpty() || guess == heard) continue
+            // A far-away guess is low confidence and must not start a command.
+            if (!com.aura.ai.agent.Hearing.near(heard, guess)) continue
+            parse(guess)?.let { return it }
+        }
+        return null
+    }
+}
 
 class AssistantRouter(
     private val context: Context,
@@ -257,7 +273,14 @@ class AssistantRouter(
         // 4. Deterministic local phone commands: contact search, settings, alarm, battery.
         // Never sent to a cloud model.
         val parseStart = Timing.mark()
-        val deviceCmd = DeviceCommandParser.parse(raw)
+        val navigation = LocalMatchers.first(raw, alsoHeard) { text ->
+            QuickCommand.match(text)?.takeIf { it == QuickCommand.BACK || it == QuickCommand.HOME }
+        }
+        if (navigation != null) {
+            Timing.record("intent_parse", parseStart)
+            return handleNavigation(navigation)
+        }
+        val deviceCmd = LocalMatchers.first(raw, alsoHeard, DeviceCommandParser::parse)
         if (deviceCmd != null) {
             Timing.record("intent_parse", parseStart)
             if (deviceCmd is DeviceCommand.FindContact) return handleFindContact(deviceCmd.name)
@@ -265,7 +288,7 @@ class AssistantRouter(
         }
 
         // 4b. Local open-app: resolve from the cached app catalogue and launch at once.
-        val appAsk = FastPath.parse(raw)
+        val appAsk = LocalMatchers.first(raw, alsoHeard, FastPath::parse)
         if (appAsk is FastPath.Ask.Open) {
             Timing.record("intent_parse", parseStart)
             val p = phone()
@@ -273,18 +296,22 @@ class AssistantRouter(
                 say("I can't open apps right now.")
                 return true
             }
+            log("Intent: OPEN_APP")
             try {
-                say(p.launchApp(appAsk.app))
+                val result = p.launchApp(appAsk.app)
+                log("Action verify: app opened")
+                say(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                log("Action verify: app did not open")
                 say(e.message?.takeIf { it.isNotBlank() } ?: "I couldn't open that app.")
             }
             return true
         }
 
         // 4c. Deterministic WhatsApp message: type, verify, then ask before sending.
-        val messageCommand = MessageCommandParser.parse(raw)
+        val messageCommand = LocalMatchers.first(raw, alsoHeard, MessageCommandParser::parse)
         if (messageCommand != null) {
             Timing.record("intent_parse", parseStart)
             return when (messageCommand) {
@@ -403,7 +430,17 @@ class AssistantRouter(
                     if (sentenceHook.invoke(handle, sentence)) streamed = true else interrupted = true
                 }
             } else null
-            val reply = search.answer(resolved, p, persona, emit)
+            val reply = try {
+                search.answer(resolved, p, persona, emit, conversation.chatTurns())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: com.aura.ai.ai.ProviderException) {
+                // An API failure is reported as an error, never shown as a normal answer.
+                handle?.let { token -> endStream?.invoke(token) }
+                val prefix = if (streamed) "I could not finish the answer. " else ""
+                say("${prefix}Problem: ${e.message ?: "the AI provider failed"}")
+                return true
+            }
             val stillLive = handle?.let { token -> endStream?.invoke(token) ?: true } ?: true
             if (!stillLive) interrupted = true
             val disclaimer = SearchParse.medicalLegalFinancial(latin)
@@ -901,6 +938,27 @@ class AssistantRouter(
 
     // ---- device / notifications / emergency ----
 
+    private suspend fun handleNavigation(which: QuickCommand): Boolean {
+        val p = phone()
+        if (p == null) {
+            say("I can't control navigation right now.")
+            return true
+        }
+        val name = if (which == QuickCommand.HOME) "GO_HOME" else "GO_BACK"
+        log("Intent: $name")
+        try {
+            val result = if (which == QuickCommand.HOME) p.goHome() else p.goBack()
+            log("Action verify: $name succeeded")
+            say(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("Action verify: $name failed")
+            say(e.message?.takeIf { it.isNotBlank() } ?: "I couldn't do that.")
+        }
+        return true
+    }
+
     private suspend fun handleDevice(cmd: DeviceCommand): Boolean {
         when (cmd) {
             is DeviceCommand.Volume -> say(device.setVolume(cmd.action, cmd.percent))
@@ -940,7 +998,13 @@ class AssistantRouter(
                     say("Call ${cmd.number}? Say yes to call or no to cancel.")
                 }
             }
-            DeviceCommand.ReadNotifications -> say(NotificationStore.readNotifications())
+            DeviceCommand.ReadNotifications -> {
+                if (!NotificationStore.isAccessEnabled(context)) {
+                    say("Notification access is off. Turn on Notification access for Milo in settings.")
+                } else {
+                    say(NotificationStore.readNotifications())
+                }
+            }
             is DeviceCommand.ReadAppNotifications -> {
                 if (!NotificationStore.isAccessEnabled(context)) {
                     say("Notification access is off. Turn on Notification access for Milo in settings.")
@@ -1201,7 +1265,7 @@ class AssistantRouter(
             }
         }
         if (lat == null || lon == null) {
-            say("I need your city or location permission. Say, remember my home is in Vijayawada, or allow location in Aura settings.")
+            say("I need your city or location permission. Say, remember my home is in Vijayawada, or allow location in Milo settings.")
             return true
         }
         val data = weather.forecast(lat, lon, label ?: "your area")
@@ -1308,7 +1372,7 @@ class AssistantRouter(
                     ?: memory.homePlace()
                     ?: memory.homeCity()?.let { c -> travel.geocode(c)?.let { Place(c, it.lat, it.lon) } }
                 if (origin == null) {
-                    say("I need your location permission or a saved home. Say remember my home is in Vijayawada, or allow location in Aura settings.")
+                    say("I need your location permission or a saved home. Say remember my home is in Vijayawada, or allow location in Milo settings.")
                     return true
                 }
                 val to = resolvePlace(query.to)

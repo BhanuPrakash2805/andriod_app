@@ -100,7 +100,11 @@ open class OpenAiCompatibleProvider(
             val url = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(request.image)
             content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", url)))
         }
-        val limit = request.maxTokens.coerceAtLeast(1).let { if (maxTokens > 0) minOf(it, maxTokens) else it }
+        val limit = when {
+            maxTokens > 0 && request.maxTokens > 0 -> minOf(request.maxTokens, maxTokens)
+            maxTokens > 0 -> maxTokens
+            else -> request.maxTokens.coerceAtLeast(1)
+        }
         val body = JSONObject()
             .put("model", model)
             .put("stream", true)

@@ -82,6 +82,17 @@ class ConversationOrchestrator(
         return parts.joinToString("\n")
     }
 
+    /**
+     * Recent turns as real chat turns for the model (oldest first). Role is "user" or
+     * "model", so the provider can send them as proper chat history.
+     */
+    fun chatTurns(limit: Int = 6): List<com.aura.ai.ai.ChatTurn> {
+        val take = limit.coerceAtLeast(1)
+        return entries.toList().takeLast(take).map { turn ->
+            com.aura.ai.ai.ChatTurn(if (turn.role == SpeakerRole.USER) "user" else "model", turn.text)
+        }
+    }
+
     /** Replaces explicit references with the remembered place or person, when available. */
     fun resolve(text: String): String {
         var out = text
@@ -196,7 +207,7 @@ class ConversationOrchestrator(
             return "I'm an AI, so I don't have feelings. I'm here to help and keep you company while you get things done."
         }
         if (t == "who are you" || t == "what are you" || t.contains("nuvvu evaru")) {
-            return "I'm Aura, your companion on this phone. I can help with the phone, the world around you and everyday questions."
+            return "I'm Milo, your companion on this phone. I can help with the phone, the world around you and everyday questions."
         }
         if (t.contains("what can you do") || t.contains("how can you help") || t.contains("nuvvu em cheyagalavu")) {
             return "I can open apps, find contacts, read your screen, help with messages, describe what your camera sees, set reminders and answer questions. Just ask in your own words."

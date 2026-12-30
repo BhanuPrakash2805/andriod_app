@@ -1,6 +1,8 @@
 package com.aura.ai
 
+import android.speech.SpeechRecognizer
 import com.aura.ai.agent.Echo
+import com.aura.ai.speech.EchoInputPolicy
 import com.aura.ai.speech.PipeProgress
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,6 +26,20 @@ class NativeEchoTest {
     @Test fun healthyReaderSurvivesLongCommands() {
         val progress = PipeProgress()
         repeat(2000) { assertTrue(progress.update(640, 640, 0)) }
+    }
+
+    @Test fun echoPipeIsUsedOnlyOnAndroid13AndNewer() {
+        assertFalse(EchoInputPolicy.canSupplyPipe(32))
+        assertTrue(EchoInputPolicy.canSupplyPipe(33))
+        assertTrue(EchoInputPolicy.canSupplyPipe(36))
+    }
+
+    @Test fun rejectedPipeFallsBackToStandardMicrophone() {
+        assertTrue(EchoInputPolicy.rejectedPipeError(SpeechRecognizer.ERROR_AUDIO))
+        assertTrue(EchoInputPolicy.rejectedPipeError(SpeechRecognizer.ERROR_CLIENT))
+        assertTrue(EchoInputPolicy.rejectedPipeError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY))
+        assertFalse(EchoInputPolicy.rejectedPipeError(SpeechRecognizer.ERROR_NO_MATCH))
+        assertFalse(EchoInputPolicy.rejectedPipeError(SpeechRecognizer.ERROR_NETWORK))
     }
 
     @Test fun delayedReplyDoesNotBlockNewInstructions() {

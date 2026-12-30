@@ -323,7 +323,7 @@ class Pilot(
 
     /** Freezes the work; it opens again by itself after [ms] unless words or a command keep it closed. */
     private fun hushNow(ms: Long) {
-        if (!hush.value) log("Listening: paused the work")
+        if (!hush.value) log("Listening: speech heard, holding the work for the sentence")
         hush.value = true
         show(AgentStatus.listening)
         hushTimer?.cancel()
@@ -903,6 +903,7 @@ class Pilot(
             goal = m.goal(), speaking = speaking, history = m.history.toList(), screen = screen,
             apps = appsFor(m), earlier = m.before, askOnly = m.askOnly,
             plan = m.plan, beenHere = beenHere, allApps = allAppsIfAsked(m), alsoHeard = m.alsoHeard, englishOnly = !speaksTelugu,
+            telugu = LanguageGuess.looksTelugu(m.hearing),
         )
         // While the user is still talking, only opening the app can run. When that is already
         // done, wait for the rest of the sentence instead of paying for an empty model round.

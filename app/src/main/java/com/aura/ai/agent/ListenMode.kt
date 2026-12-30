@@ -8,9 +8,11 @@ package com.aura.ai.agent
  * - Online (cloud) recognition is used only when the user allowed it, the internet works and
  *   the phone has a speech service.
  * - Otherwise the on-device model is used if it is installed for the chosen language.
- * - If the online recognizer loses the internet, the on-device model takes over once. When no
- *   model is installed (or the language has no on-device model), listening stops with a clear
- *   message. It never goes back to the online recognizer in the same session.
+ * - If the online recognizer fails (network or server error, or internet lost), the on-device
+ *   model takes over once when it is installed. When no model is installed (or the language has
+ *   no on-device model), errors are retried a bounded number of times, or listening stops with
+ *   a clear message when the internet is gone. It never goes back to the online recognizer in
+ *   the same session.
  * - Only recoverable errors are retried, a bounded number of times, with growing waits.
  */
 object ListenMode {
@@ -53,10 +55,10 @@ object ListenMode {
     fun localUnavailableMessage(languageName: String, modelSupported: Boolean, cloudConsent: Boolean): String =
         if (!modelSupported) {
             if (cloudConsent) "No internet, and offline speech recognition is not available for $languageName. Connect to the internet to use online recognition."
-            else "Offline speech recognition is not available for $languageName on this phone. Turn on Cloud speech recognition in Aura settings to use online recognition (needs internet)."
+            else "Offline speech recognition is not available for $languageName on this phone. Turn on Cloud speech recognition in Milo settings to use online recognition (needs internet)."
         } else {
             if (cloudConsent) "No internet, and the offline $languageName model is not installed. Connect to the internet, or install the offline speech model."
-            else "The offline $languageName model is not installed, and cloud speech recognition is off. Turn on Cloud speech recognition in Aura settings, or install the offline speech model."
+            else "The offline $languageName model is not installed, and cloud speech recognition is off. Turn on Cloud speech recognition in Milo settings, or install the offline speech model."
         }
 
     /**
@@ -120,7 +122,9 @@ object ListenMode {
             retryOrStop(attempts)
         }
         Failure.NETWORK, Failure.SERVER -> when {
-            provider == Provider.CLOUD && !hasInternet && localModelInstalled -> Action.SwitchProvider(Provider.LOCAL)
+            // The online recognizer failed, not only when the internet is gone: use the
+            // installed on-device model once so speech continues.
+            provider == Provider.CLOUD && localModelSupported && localModelInstalled -> Action.SwitchProvider(Provider.LOCAL)
             provider == Provider.CLOUD && !hasInternet -> Action.Stop(localUnavailableMessage(languageName, localModelSupported, cloudConsent))
             else -> retryOrStop(attempts)
         }

@@ -514,7 +514,61 @@ class AccessibilityPhone(
         val start = Timing.mark()
         startApp(app.pkg, app.label, beside = false)
         Timing.record("app_dispatch", start)
+        val verify = Timing.mark()
+        val opened = awaitWindow(app.pkg, 3500) || frontPackage() == app.pkg
+        Timing.record("action_verify", verify)
+        if (!opened) throw PhoneException("${app.label} didn't open. Please try again.")
         return "Opened ${app.label}."
+    }
+
+    override suspend fun goHome(): String {
+        checkWindows()
+        val start = Timing.mark()
+        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) {
+            throw PhoneException("Home didn't work here")
+        }
+        Timing.record("action_dispatch", start)
+        noteEvent()
+        val verify = Timing.mark()
+        val launcher = homePackage()
+        val arrived = waitFor(2000) {
+            val front = frontPackage()
+            front == launcher || (launcher.isNotEmpty() && SplitState.shows(windowsNow(), launcher))
+        }
+        Timing.record("action_verify", verify)
+        if (!arrived) throw PhoneException("I couldn't confirm that the home screen opened.")
+        return "Went to the home screen."
+    }
+
+    override suspend fun goBack(): String {
+        checkWindows()
+        val before = capture(includeImage = false)
+        val beforePkg = before.pkg
+        val start = Timing.mark()
+        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) {
+            throw PhoneException("Back didn't work here")
+        }
+        Timing.record("action_dispatch", start)
+        noteEvent()
+        val verify = Timing.mark()
+        var changed = false
+        val until = SystemClock.elapsedRealtime() + 1500
+        while (SystemClock.elapsedRealtime() < until) {
+            delay(120)
+            val nowPkg = frontPackage()
+            if (nowPkg.isNotEmpty() && nowPkg != beforePkg) {
+                changed = true
+                break
+            }
+            val now = capture(includeImage = false)
+            if (now.contentPrint != before.contentPrint || now.pkg != before.pkg) {
+                changed = true
+                break
+            }
+        }
+        Timing.record("action_verify", verify)
+        if (!changed) throw PhoneException("Back did not change the screen. This may be the first screen in the app.")
+        return "Went back."
     }
 
     /** Opens an app straight on its search results, for apps whose search can be opened by a link. */
