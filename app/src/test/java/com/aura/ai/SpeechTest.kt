@@ -7,6 +7,7 @@ import com.aura.ai.agent.StatusQuestion
 import com.aura.ai.agent.Utterance
 import com.aura.ai.model.Element
 import com.aura.ai.model.Screen
+import com.aura.ai.speech.SentenceFix
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,6 +15,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeechTest {
+    @Test fun emptyOrCutShortFinalsKeepThePartialWords() {
+        // No final words: the fresh partial stands in.
+        assertEquals("open YouTube", SentenceFix.settle("", "open YouTube", 300))
+        // Final has only the first words of the partial: keep the whole partial.
+        assertEquals("open YouTube and search for cats", SentenceFix.settle("open YouTube", "open YouTube and search for cats", 1200))
+        assertEquals("open Swiggy", SentenceFix.settle("open", "open Swiggy", 0))
+        // A full or different final is used as given.
+        assertEquals("open YouTube", SentenceFix.settle("open YouTube", "open you tube", 500))
+        assertEquals("open YouTube Music", SentenceFix.settle("open YouTube Music", "open YouTube", 500))
+        // A stale partial is never used.
+        assertEquals("", SentenceFix.settle("", "open YouTube", SentenceFix.FRESH_MS + 1))
+        assertEquals("open YouTube", SentenceFix.settle("open YouTube", "open YouTube and more", SentenceFix.FRESH_MS + 1))
+        // No partial at all.
+        assertEquals("", SentenceFix.settle("", "", 0))
+        assertTrue(SentenceFix.cutShort("scroll up", "scroll up more"))
+        assertFalse(SentenceFix.cutShort("scroll down", "scroll up more"))
+    }
+
     @Test fun sentencesCutOffMidWayAreHeld() {
         assertTrue(Utterance.unfinished("I just wanted to open the"))
         assertTrue(Utterance.unfinished("search for"))

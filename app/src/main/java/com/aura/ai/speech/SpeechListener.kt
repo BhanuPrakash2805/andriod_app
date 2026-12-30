@@ -231,16 +231,26 @@ class SpeechListener(
                 this@SpeechListener.onNote("Ignored while speaking: $text")
                 return
             }
-            // The tail of Aura's own voice is not a user sentence.
+            // The tail of Milo's own voice is not a user sentence.
             if (text.isBlank() && speaking != null) return
-            if (text.isNotBlank()) {
+            val partialAge = if (lastPartialAt > 0L) elapsed() - lastPartialAt else Long.MAX_VALUE
+            val settled = SentenceFix.settle(text, lastPartial, partialAge)
+            val keptPartial = settled != text.trim()
+            val others = if (keptPartial && text.isNotBlank()) alternatives + text.trim() else alternatives
+            if (settled.isNotBlank()) {
                 attempts = 0
+                if (keptPartial) {
+                    this@SpeechListener.onNote(
+                        if (text.isBlank()) "Used the last partial words as the sentence"
+                        else "The final words were cut short, so kept the last partial words"
+                    )
+                }
                 lastPartial = ""
                 lastPartialAt = 0L
-                followLanguage(text)
+                followLanguage(settled)
                 if (activeKind == ListenMode.Provider.CLOUD) active?.language = cloudLanguage()
             }
-            this@SpeechListener.onFinal(text, alternatives)
+            this@SpeechListener.onFinal(settled, others)
         }
 
         override fun onEndOfSpeech() {
