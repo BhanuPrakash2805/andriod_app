@@ -15,6 +15,23 @@ import android.system.OsConstants
 import java.io.Closeable
 
 /**
+ * Decides when the recognizer gets the echo-filtered audio pipe, and when it must use the
+ * standard microphone instead. Pure logic, so it can be unit tested.
+ */
+internal object EchoInputPolicy {
+    /** The audio source pipe needs Android 13 (API 33) or newer. */
+    const val MIN_SDK = 33
+
+    fun canSupplyPipe(sdk: Int): Boolean = sdk >= MIN_SDK
+
+    /** True when the recognizer refused the supplied pipe and the standard microphone must take over. */
+    fun rejectedPipeError(error: Int): Boolean =
+        error == android.speech.SpeechRecognizer.ERROR_AUDIO ||
+            error == android.speech.SpeechRecognizer.ERROR_CLIENT ||
+            error == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+}
+
+/**
  * A single recorder per session keeps the device echo filter trained across utterances.
  * Each recognizer request gets its own pipe. Never change global audio mode or playback.
  */

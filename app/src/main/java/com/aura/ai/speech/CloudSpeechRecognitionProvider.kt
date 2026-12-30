@@ -200,7 +200,7 @@ internal class CloudSpeechRecognitionProvider(
 
     private fun prepareInput(intent: Intent) {
         if (fallback) return
-        if (Build.VERSION.SDK_INT < 33) {
+        if (!EchoInputPolicy.canSupplyPipe(Build.VERSION.SDK_INT)) {
             fallback = true
             callbacks.onNote("Standard microphone: native echo input requires Android 13")
             return
@@ -343,8 +343,7 @@ internal class CloudSpeechRecognitionProvider(
             isListening = false
             if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                 unreadInput()) return
-            if (nativeInput != null && (error == SpeechRecognizer.ERROR_AUDIO ||
-                    error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
+            if (nativeInput != null && EchoInputPolicy.rejectedPipeError(error)) {
                 fallbackToMic("speech recognizer error $error with external input")
                 return
             }
