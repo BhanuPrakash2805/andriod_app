@@ -4,11 +4,14 @@ enum class QuickCommand {
     STOP, HOME, BACK, SCROLL_DOWN, SCROLL_UP, CLOSE_ALL, CLOSE_APP, WAIT, RESUME, NO, QUIET, TALK;
 
     companion object {
-        private val fillers = setOf("please", "hey", "ok", "okay", "now", "just", "um", "uh", "spacejump", "aura", "bro")
+        private val fillers = setOf("please", "hey", "ok", "okay", "now", "just", "um", "uh", "spacejump", "aura", "bro", "milo", "melo", "mylo")
         private val phrases = mapOf(
             STOP to setOf("stop", "stop it", "cancel", "cancel that", "never mind", "nevermind", "abort", "enough"),
-            HOME to setOf("home", "go home", "home screen", "go to home", "go to the home screen"),
-            BACK to setOf("back", "go back"),
+            HOME to setOf(
+                "home", "go home", "home screen", "go to home", "go to the home screen",
+                "go to home screen", "open home screen", "open home", "open the home screen",
+            ),
+            BACK to setOf("back", "go back", "go to back"),
             SCROLL_DOWN to setOf("scroll down", "scroll", "down"),
             SCROLL_UP to setOf("scroll up", "up"),
             CLOSE_ALL to setOf(
@@ -50,7 +53,7 @@ enum class QuickCommand {
             QUIET to setOf("matladaku", "maatladaku", "nisabdanga undu", "matladakandi"),
             TALK to setOf("matladu", "matladandi", "naatho matladu", "natho matladu"),
         )
-        private val teluguFillers = setOf("bro", "ra", "andi", "please", "plis", "konchem", "ok", "okay")
+        private val teluguFillers = setOf("bro", "ra", "andi", "please", "plis", "konchem", "ok", "okay", "milo", "melo", "mylo")
 
         fun match(utterance: String): QuickCommand? {
             val kept = Words.of(utterance).filter { it !in fillers }

@@ -36,9 +36,31 @@ object Hearing {
         return s
     }
 
+    /** True when [guess] shares most words by sound with [heard]; a weak alternative is not trusted. */
+    fun near(heard: String, guess: String): Boolean {
+        val a = Telugu.words(heard)
+        val b = Telugu.words(guess)
+        if (a.isEmpty() || b.isEmpty()) return false
+        val common = a.count { w -> b.any { sameWord(w, it) } }
+        return common * 2 > maxOf(a.size, b.size)
+    }
+
+    private fun sameWord(a: String, b: String): Boolean {
+        if (a == b) return true
+        val sa = Telugu.skeleton(a)
+        val sb = Telugu.skeleton(b)
+        if (sa.isNotEmpty() && sa == sb) return true
+        val x = AppMatch.sound(a)
+        val y = AppMatch.sound(b)
+        if (x == y) return true
+        val len = maxOf(x.length, y.length)
+        if (len < 4) return false
+        return AppMatch.distance(x, y) <= if (len >= 7) 2 else 1
+    }
+
     /** Short phrases the recognizer is told to expect: app names and command words. */
     fun biasing(apps: List<AppMatch.App>, limit: Int = 100): List<String> {
-        val commands = listOf("scroll up", "scroll down", "go back", "go home", "close it", "close everything", "stop", "wait", "go on")
+        val commands = listOf("scroll up", "scroll down", "go back", "go home", "go to home screen", "open home screen", "close it", "close everything", "stop", "wait", "go on")
         return (commands + apps.map { it.label }.filter { it.length in 2..40 }).distinct().take(limit)
     }
 }

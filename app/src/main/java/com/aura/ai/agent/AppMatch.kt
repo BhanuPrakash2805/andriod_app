@@ -24,6 +24,7 @@ object AppMatch {
         "com.phonepe.app" to setOf("phonepe", "phonepay"),
         "net.one97.paytm" to setOf("paytm", "paytym"),
         "com.google.android.youtube" to setOf("youtube", "yt"),
+        "com.google.android.apps.youtube.music" to setOf("music", "youtubemusic", "ytmusic"),
         "com.google.android.dialer" to setOf("phone", "dialer", "phoneapp"),
     )
 

@@ -17,6 +17,7 @@ import com.aura.ai.accessibility.ScreenNarrator
 import com.aura.ai.accessibility.ScreenQueries
 import com.aura.ai.accessibility.ScreenTask
 import com.aura.ai.agent.FastPath
+import com.aura.ai.agent.QuickCommand
 import com.aura.ai.agent.StatusQuestion
 import com.aura.ai.agent.Telugu
 import com.aura.ai.agent.Words
@@ -66,13 +67,15 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/** Tries the main text first, then the recognizer's other guesses, and takes the first local match. */
+/** Tries the main text first, then only close recognizer guesses, and takes the first local match. */
 internal object LocalMatchers {
     inline fun <T> first(heard: String, alsoHeard: List<String>, parse: (String) -> T?): T? {
         parse(heard)?.let { return it }
         for (raw in alsoHeard) {
             val guess = WakePhrase.strip(raw).trim()
             if (guess.isEmpty() || guess == heard) continue
+            // A far-away guess is low confidence and must not start a command.
+            if (!com.aura.ai.agent.Hearing.near(heard, guess)) continue
             parse(guess)?.let { return it }
         }
         return null
@@ -270,6 +273,13 @@ class AssistantRouter(
         // 4. Deterministic local phone commands: contact search, settings, alarm, battery.
         // Never sent to a cloud model.
         val parseStart = Timing.mark()
+        val navigation = LocalMatchers.first(raw, alsoHeard) { text ->
+            QuickCommand.match(text)?.takeIf { it == QuickCommand.BACK || it == QuickCommand.HOME }
+        }
+        if (navigation != null) {
+            Timing.record("intent_parse", parseStart)
+            return handleNavigation(navigation)
+        }
         val deviceCmd = LocalMatchers.first(raw, alsoHeard, DeviceCommandParser::parse)
         if (deviceCmd != null) {
             Timing.record("intent_parse", parseStart)
@@ -286,11 +296,15 @@ class AssistantRouter(
                 say("I can't open apps right now.")
                 return true
             }
+            log("Intent: OPEN_APP")
             try {
-                say(p.launchApp(appAsk.app))
+                val result = p.launchApp(appAsk.app)
+                log("Action verify: app opened")
+                say(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                log("Action verify: app did not open")
                 say(e.message?.takeIf { it.isNotBlank() } ?: "I couldn't open that app.")
             }
             return true
@@ -923,6 +937,27 @@ class AssistantRouter(
     }
 
     // ---- device / notifications / emergency ----
+
+    private suspend fun handleNavigation(which: QuickCommand): Boolean {
+        val p = phone()
+        if (p == null) {
+            say("I can't control navigation right now.")
+            return true
+        }
+        val name = if (which == QuickCommand.HOME) "GO_HOME" else "GO_BACK"
+        log("Intent: $name")
+        try {
+            val result = if (which == QuickCommand.HOME) p.goHome() else p.goBack()
+            log("Action verify: $name succeeded")
+            say(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("Action verify: $name failed")
+            say(e.message?.takeIf { it.isNotBlank() } ?: "I couldn't do that.")
+        }
+        return true
+    }
 
     private suspend fun handleDevice(cmd: DeviceCommand): Boolean {
         when (cmd) {

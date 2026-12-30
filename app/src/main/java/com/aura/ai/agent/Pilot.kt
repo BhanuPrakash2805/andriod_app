@@ -323,7 +323,7 @@ class Pilot(
 
     /** Freezes the work; it opens again by itself after [ms] unless words or a command keep it closed. */
     private fun hushNow(ms: Long) {
-        if (!hush.value) log("Listening: paused the work")
+        if (!hush.value) log("Listening: speech heard, holding the work for the sentence")
         hush.value = true
         show(AgentStatus.listening)
         hushTimer?.cancel()

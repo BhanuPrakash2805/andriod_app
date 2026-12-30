@@ -78,6 +78,8 @@ object FastPath {
     private val doVerbs = setOf("cheyi", "chey", "cheyandi", "cheyu", "cheyara", "chesey", "cheseyi", "chesi", "cheyali", "kotu")
     private val openWords = setOf("open", "opan", "opn")
     private val openVerbs = setOf("teruvu", "teravu", "teruchu", "terachu", "tericheyi", "teravandi", "teruvandi")
+    /** "చూపించు" (show): "WhatsApp open chesi chupinchu" only asks to open and show the app. */
+    private val showWords = setOf("chupinchu", "chupinchandi", "chupandi", "chupiyi", "chupu", "choopu", "chupistha")
     private val searchWords = setOf("search", "serch", "sarch", "sech", "serh")
     private val searchVerbs = setOf("vetuku", "vetaku", "vetukandi", "vetakandi", "vetiki")
     private val playWords = setOf("play", "ple", "pley")
@@ -95,6 +97,21 @@ object FastPath {
         while (loose.isNotEmpty() && loose.last() in teluguFillers) { original.removeAt(original.lastIndex); loose = loose.dropLast(1) }
         if (loose.size < 2 || loose.size > 12) return null
         if (loose.any { it in teluguMore }) return null
+        // Mixed order: "WhatsApp open చేసి చూపించు" (open + show only, no send).
+        val openAt = loose.indexOfFirst { it in openWords || it in openVerbs }
+        if (openAt > 0) {
+            val after = loose.drop(openAt + 1).filter { it !in doVerbs && it != "chesi" && it !in teluguFillers }
+            if (after.all { it in showWords }) {
+                var stop = openAt
+                if (stop > 0 && loose[stop - 1] in objectMarks) stop--
+                if (stop in 1..4) {
+                    val name = original.subList(0, stop)
+                    if (name.any { Telugu.loose(it).let { w -> w !in notAnApp && w !in teluguFillers && w !in teluguNotAnApp } }) {
+                        return Ask.Open(name.joinToString(" "))
+                    }
+                }
+            }
+        }
         var end = loose.size
         val endsWithDo = loose.last() in doVerbs
         if (endsWithDo) end--

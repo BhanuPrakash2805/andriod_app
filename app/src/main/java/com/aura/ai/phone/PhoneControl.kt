@@ -30,8 +30,14 @@ interface PhoneControl {
         perform(Move.Home, capture(includeImage = false))
     }
 
-    /** Opens an installed app now and returns the spoken result. */
+    /** Opens an installed app now, checks that it opened, and returns the spoken result. */
     suspend fun launchApp(name: String): String = "I can't open apps right now."
+
+    /** Goes to the home screen, checks that the launcher is showing, and returns the spoken result. */
+    suspend fun goHome(): String = "I can't go to the home screen right now."
+
+    /** Goes back one screen, checks that the screen changed, and returns the spoken result. */
+    suspend fun goBack(): String = "I can't go back right now."
 
     /** Opens the WhatsApp chat and puts the exact text in the composer; never sends. */
     suspend fun prepareWhatsApp(number: String, text: String): PhoneResult =
