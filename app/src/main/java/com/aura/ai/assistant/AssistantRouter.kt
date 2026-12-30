@@ -66,6 +66,19 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/** Tries the main text first, then the recognizer's other guesses, and takes the first local match. */
+internal object LocalMatchers {
+    inline fun <T> first(heard: String, alsoHeard: List<String>, parse: (String) -> T?): T? {
+        parse(heard)?.let { return it }
+        for (raw in alsoHeard) {
+            val guess = WakePhrase.strip(raw).trim()
+            if (guess.isEmpty() || guess == heard) continue
+            parse(guess)?.let { return it }
+        }
+        return null
+    }
+}
+
 class AssistantRouter(
     private val context: Context,
     private val settings: SettingsRepository,
@@ -257,7 +270,7 @@ class AssistantRouter(
         // 4. Deterministic local phone commands: contact search, settings, alarm, battery.
         // Never sent to a cloud model.
         val parseStart = Timing.mark()
-        val deviceCmd = DeviceCommandParser.parse(raw)
+        val deviceCmd = LocalMatchers.first(raw, alsoHeard, DeviceCommandParser::parse)
         if (deviceCmd != null) {
             Timing.record("intent_parse", parseStart)
             if (deviceCmd is DeviceCommand.FindContact) return handleFindContact(deviceCmd.name)
@@ -265,7 +278,7 @@ class AssistantRouter(
         }
 
         // 4b. Local open-app: resolve from the cached app catalogue and launch at once.
-        val appAsk = FastPath.parse(raw)
+        val appAsk = LocalMatchers.first(raw, alsoHeard, FastPath::parse)
         if (appAsk is FastPath.Ask.Open) {
             Timing.record("intent_parse", parseStart)
             val p = phone()
@@ -284,7 +297,7 @@ class AssistantRouter(
         }
 
         // 4c. Deterministic WhatsApp message: type, verify, then ask before sending.
-        val messageCommand = MessageCommandParser.parse(raw)
+        val messageCommand = LocalMatchers.first(raw, alsoHeard, MessageCommandParser::parse)
         if (messageCommand != null) {
             Timing.record("intent_parse", parseStart)
             return when (messageCommand) {
