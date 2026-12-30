@@ -90,6 +90,7 @@ You are a helpful voice assistant that can see the user's Android phone screen. 
         req.plan?.let { b.append("PLAN: ").append(it).append('\n') }
         req.beenHere?.let { b.append("BEEN HERE: last time on this exact screen you did ").append(it).append(", and it didn't help\n") }
         if (Telugu.has(req.goal)) b.append("GOAL IN LATIN LETTERS: ").append(Telugu.toLatin(req.goal)).append('\n')
+        if (req.telugu) b.append("LANGUAGE: the user spoke Telugu (Telugu script, Latin Telugu, or mixed with English)\n")
         if (req.englishOnly) b.append("VOICE: English only (the phone has no Telugu voice)\n")
         if (req.alsoHeard.isNotEmpty()) b.append("ALSO HEARD: ").append(req.alsoHeard.joinToString(" | ")).append('\n')
         if (req.allApps.isNotEmpty()) b.append("INSTALLED APPS: ").append(req.allApps.joinToString(", ")).append('\n')

@@ -87,4 +87,6 @@ data class PlanRequest(
     val alsoHeard: List<String> = emptyList(),
     /** The phone can't speak Telugu, so replies must be in English. */
     val englishOnly: Boolean = false,
+    /** The latest sentence has Telugu words, in Telugu script or in Latin letters. */
+    val telugu: Boolean = false,
 )

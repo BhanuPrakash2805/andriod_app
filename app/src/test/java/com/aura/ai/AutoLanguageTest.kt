@@ -46,12 +46,15 @@ class AutoLanguageTest {
         assertNull(LanguageGuess.next(en, "what is the weather like in the city today"))
     }
 
-    @Test fun aServerHiccupWithInternetStaysOnlineAndRetriesWithBackoff() {
+    @Test fun aServerHiccupFallsBackToOfflineOnceThenRetriesWithoutIt() {
         val hiccup = ListenMode.actionFor(Provider.CLOUD, Failure.SERVER, hasInternet = true, cloudConsent = true,
             localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English", attempts = 1)
-        assertEquals(Action.Retry(500), hiccup)
+        assertEquals(Action.SwitchProvider(Provider.LOCAL), hiccup)
+        val first = ListenMode.actionFor(Provider.CLOUD, Failure.SERVER, hasInternet = true, cloudConsent = true,
+            localModelSupported = true, localModelInstalled = false, languageName = "Telugu-English", attempts = 1)
+        assertEquals(Action.Retry(500), first)
         val second = ListenMode.actionFor(Provider.CLOUD, Failure.SERVER, hasInternet = true, cloudConsent = true,
-            localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English", attempts = 2)
+            localModelSupported = true, localModelInstalled = false, languageName = "Telugu-English", attempts = 2)
         assertEquals(Action.Retry(1000), second)
         val offline = ListenMode.actionFor(Provider.CLOUD, Failure.NETWORK, hasInternet = false, cloudConsent = true,
             localModelSupported = true, localModelInstalled = true, languageName = "Telugu-English", attempts = 1)
@@ -62,6 +65,17 @@ class AutoLanguageTest {
         val screen = Screen(1000, 2000, emptyList(), "", "", keyboard = false, jpeg = null, takenAt = 1L)
         assertTrue(Brief.user(PlanRequest("హలో యు దేర్", false, emptyList(), screen)).contains("GOAL IN LATIN LETTERS: haloo yu deer"))
         assertFalse(Brief.user(PlanRequest("hello there", false, emptyList(), screen)).contains("LATIN LETTERS"))
+    }
+
+    @Test fun teluguSpeechIsFlaggedInTheBrief() {
+        val screen = Screen(1000, 2000, emptyList(), "", "", keyboard = false, jpeg = null, takenAt = 1L)
+        assertTrue(LanguageGuess.looksTelugu("YouTube open cheyyi"))
+        assertTrue(LanguageGuess.looksTelugu("ఈరోజు వాతావరణం ఎలా ఉంది"))
+        assertFalse(LanguageGuess.looksTelugu("open YouTube and search for songs"))
+        val flagged = Brief.user(PlanRequest("YouTube open cheyyi", false, emptyList(), screen, telugu = true))
+        assertTrue(flagged.contains("LANGUAGE: the user spoke Telugu"))
+        val plain = Brief.user(PlanRequest("open YouTube", false, emptyList(), screen))
+        assertFalse(plain.contains("LANGUAGE: the user spoke Telugu"))
     }
 
     @Test fun halfASentenceThatCantActYetDoesntAskTheAi() = runBlocking {

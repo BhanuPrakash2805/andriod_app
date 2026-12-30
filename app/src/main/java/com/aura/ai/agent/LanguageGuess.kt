@@ -24,6 +24,9 @@ object LanguageGuess {
 
     fun teluguWords(text: String): Int = Telugu.words(text).count { it in telugu }
 
+    /** True when [text] has Telugu script, or Telugu words in Latin letters (mixed speech). */
+    fun looksTelugu(text: String): Boolean = Telugu.has(text) || teluguWords(text) >= 1
+
     /** The language to listen in next, after hearing [text] while listening in [current]; null to stay. */
     fun next(current: String, text: String): String? {
         val words = Telugu.words(text)
